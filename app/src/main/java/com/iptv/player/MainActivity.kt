@@ -558,6 +558,20 @@ object Stalker {
     }
     fun loadVodCategory(ctx: Context, cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(ctx, cfg, "vod", catId, catTitle, onProgress)
     fun loadSeriesCategory(ctx: Context, cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(ctx, cfg, "series", catId, catTitle, onProgress)
+
+    // Télécharge et met en cache tout le catalogue (à l'ajout de la playlist)
+    fun prefetchAll(ctx: Context, cfg: Cfg, onProgress: (String) -> Unit) {
+        onProgress("Chaînes en direct…")
+        try { loadLive(ctx, cfg) } catch (_: Exception) {}
+        listOf("vod" to "Films", "series" to "Séries").forEach { (type, label) ->
+            val cats = try { categories(ctx, cfg, type) } catch (_: Exception) { emptyList() }
+            cats.forEachIndexed { i, (cid, title) ->
+                onProgress("$label : ${i + 1}/${cats.size}")
+                try { loadCat(ctx, cfg, type, cid, title) {} } catch (_: Exception) {}
+            }
+        }
+        onProgress("Terminé")
+    }
 }
 
 /* ---------------- Guide EPG complet (XMLTV, en cache) ---------------- */
@@ -872,6 +886,7 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
     var mac by remember { mutableStateOf("00:1A:79:") }
     var error by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     Column(
@@ -921,22 +936,32 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
                     scope.launch {
                         try {
                             val (_, chs) = withContext(Dispatchers.IO) { Stalker.loadLive(ctx, c) }
-                            if (chs.isEmpty()) error = "Connecté, mais aucune chaîne reçue." else onAdded(c)
-                        } catch (e: Exception) { error = "Échec : ${e.message ?: e}" } finally { loading = false }
+                            if (chs.isEmpty()) { error = "Connecté, mais aucune chaîne reçue."; loading = false; return@launch }
+                            // Préchargement complet du catalogue (mise en cache)
+                            withContext(Dispatchers.IO) { Stalker.prefetchAll(ctx, c) { msg -> scope.launch(Dispatchers.Main) { progress = msg } } }
+                            onAdded(c)
+                        } catch (e: Exception) { error = "Échec : ${e.message ?: e}" } finally { loading = false; progress = "" }
                     }
                 } else {
                     if (host.isBlank() || user.isBlank() || pass.isBlank()) { error = "Remplis tous les champs."; loading = false; return@Button }
                     val c = Cfg(host.trim().trimEnd('/'), user.trim(), pass.trim(), ext, name.trim())
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { Api.loadLive(ctx, c, refresh = true) }
+                            withContext(Dispatchers.IO) {
+                                Api.loadLive(ctx, c, refresh = true)
+                                scope.launch(Dispatchers.Main) { progress = "Films…" }
+                                try { Api.loadVod(ctx, c, refresh = true) } catch (_: Exception) {}
+                                scope.launch(Dispatchers.Main) { progress = "Séries…" }
+                                try { Api.loadSeries(ctx, c, refresh = true) } catch (_: Exception) {}
+                            }
                             onAdded(c)
-                        } catch (e: Exception) { error = "Échec : ${e.message ?: e}" } finally { loading = false }
+                        } catch (e: Exception) { error = "Échec : ${e.message ?: e}" } finally { loading = false; progress = "" }
                     }
                 }
             },
             enabled = !loading, modifier = Modifier.fillMaxWidth()
-        ) { Text(if (loading) "Connexion…" else "Valider la playlist") }
+        ) { Text(if (loading) (if (progress.isNotBlank()) "Téléchargement… $progress" else "Connexion…") else "Valider la playlist") }
+        if (loading) { Spacer(Modifier.height(8.dp)); Text("Le catalogue est téléchargé et mis en cache (ça peut prendre quelques minutes).", color = Color(0xFF8B98A9), fontSize = 12.sp) }
         if (canCancel) {
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Annuler") }

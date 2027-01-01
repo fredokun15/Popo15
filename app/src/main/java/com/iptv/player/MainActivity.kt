@@ -1,0 +1,897 @@
+package com.iptv.player
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.util.Base64
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.io.File
+
+/* ---------------- Données ---------------- */
+data class Cfg(val host: String, val user: String, val pass: String, val ext: String, val name: String = "")
+data class Cat(val id: String, val name: String)
+data class Ch(
+    val name: String,
+    val logo: String,
+    val group: String,
+    val url: String?,        // null pour une série (on ouvre ses épisodes)
+    val seriesId: String? = null,
+    val streamId: String? = null,  // id Xtream (pour fiche VOD / EPG Live)
+    val srcIdx: Int = 0,           // index de la source (playlist) d'origine
+    val sourceName: String = ""    // nom de la source, pour le choix de qualité
+)
+
+// Clé de regroupement : même contenu malgré les variantes de qualité / source
+fun normKey(name: String): String = name.lowercase()
+    .replace(Regex("\\[[^\\]]*\\]"), " ")
+    .replace(Regex("\\([^)]*\\)"), " ")
+    .replace(Regex("\\b(4k|uhd|2160p?|fhd|1080p?|hd|720p?|sd|h\\.?265|hevc|h\\.?264|multi|vf|vo|vostfr|fr)\\b"), " ")
+    .replace(Regex("[^a-z0-9]+"), " ").trim()
+
+// Étiquette d'une variante (qualité détectée + nom de la source)
+fun qualityLabel(ch: Ch): String {
+    val n = ch.name.lowercase()
+    val q = when {
+        Regex("\\b(4k|uhd|2160)").containsMatchIn(n) -> "4K"
+        Regex("\\b(fhd|1080)").containsMatchIn(n) -> "FHD"
+        Regex("\\b(hd|720)").containsMatchIn(n) -> "HD"
+        Regex("\\bsd\\b").containsMatchIn(n) -> "SD"
+        else -> ""
+    }
+    return listOfNotNull(q.ifEmpty { null }, ch.sourceName.ifEmpty { null })
+        .joinToString(" · ").ifEmpty { ch.name }
+}
+data class VodInfo(
+    val plot: String, val rating: String, val genre: String, val duration: String,
+    val director: String, val cast: String, val image: String, val trailer: String
+)
+
+/* ---------------- Préférences (liste de sources) ---------------- */
+fun saveSources(c: Context, list: List<Cfg>) {
+    val arr = JSONArray()
+    list.forEach {
+        arr.put(org.json.JSONObject()
+            .put("host", it.host).put("user", it.user).put("pass", it.pass)
+            .put("ext", it.ext).put("name", it.name))
+    }
+    c.getSharedPreferences("iptv", 0).edit().putString("sources", arr.toString()).apply()
+}
+fun saveHidden(c: Context, section: String, hidden: Set<String>) {
+    c.getSharedPreferences("iptv", 0).edit().putString("hidden_$section", hidden.joinToString("\n")).apply()
+}
+fun loadHidden(c: Context, section: String): Set<String> {
+    val s = c.getSharedPreferences("iptv", 0).getString("hidden_$section", "") ?: ""
+    return s.split("\n").filter { it.isNotBlank() }.toSet()
+}
+fun loadSources(c: Context): List<Cfg> {
+    val p = c.getSharedPreferences("iptv", 0)
+    val s = p.getString("sources", null)
+    if (s == null) {
+        // Migration depuis l'ancienne source unique
+        val h = p.getString("host", null) ?: return emptyList()
+        return listOf(Cfg(h, p.getString("user", "")!!, p.getString("pass", "")!!, p.getString("ext", "m3u8")!!, ""))
+    }
+    return try {
+        val arr = JSONArray(s); val out = ArrayList<Cfg>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(Cfg(o.optString("host"), o.optString("user"), o.optString("pass"), o.optString("ext", "m3u8"), o.optString("name")))
+        }
+        out
+    } catch (e: Exception) { emptyList() }
+}
+
+/* ---------------- API Xtream ---------------- */
+object Api {
+    private const val MAX_AGE_MS = 12 * 60 * 60 * 1000L // 12 h de cache disque
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+    private fun httpGet(u: String): String {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 25000; c.requestMethod = "GET"
+        c.setRequestProperty("User-Agent", "IPTVPlayer/1.0")
+        c.inputStream.bufferedReader().use { return it.readText() }
+    }
+    private fun cacheName(cfg: Cfg, tag: String) =
+        "xt_" + (cfg.host + "|" + cfg.user + "|" + tag).hashCode() + ".json"
+    // Récupère une réponse de l'API, depuis le cache disque si récent (sauf refresh)
+    private fun api(ctx: Context, cfg: Cfg, action: String, extra: String = "", refresh: Boolean): String {
+        val f = File(ctx.cacheDir, cacheName(cfg, action + extra))
+        if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < MAX_AGE_MS) {
+            try { return f.readText() } catch (_: Exception) {}
+        }
+        val data = httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=$action$extra")
+        try { f.writeText(data) } catch (_: Exception) {}
+        return data
+    }
+
+    fun loadLive(ctx: Context, cfg: Cfg, refresh: Boolean): Pair<List<Cat>, List<Ch>> {
+        val cm = HashMap<String, String>()
+        val cats = JSONArray(api(ctx, cfg, "get_live_categories", refresh = refresh))
+        for (i in 0 until cats.length()) {
+            val o = cats.getJSONObject(i); cm[o.optString("category_id")] = o.optString("category_name")
+        }
+        val arr = JSONArray(api(ctx, cfg, "get_live_streams", refresh = refresh))
+        val list = ArrayList<Ch>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i); val id = o.optString("stream_id")
+            list.add(Ch(o.optString("name"), o.optString("stream_icon"),
+                cm[o.optString("category_id")] ?: "Autres",
+                "${cfg.host}/live/${enc(cfg.user)}/${enc(cfg.pass)}/$id.${cfg.ext}", streamId = id))
+        }
+        return cats(cm) to list
+    }
+    fun loadVod(ctx: Context, cfg: Cfg, refresh: Boolean): Pair<List<Cat>, List<Ch>> {
+        val cm = HashMap<String, String>()
+        val cats = JSONArray(api(ctx, cfg, "get_vod_categories", refresh = refresh))
+        for (i in 0 until cats.length()) {
+            val o = cats.getJSONObject(i); cm[o.optString("category_id")] = o.optString("category_name")
+        }
+        val arr = JSONArray(api(ctx, cfg, "get_vod_streams", refresh = refresh))
+        val list = ArrayList<Ch>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i); val id = o.optString("stream_id")
+            val cont = o.optString("container_extension", "mp4")
+            list.add(Ch(o.optString("name"), o.optString("stream_icon"),
+                cm[o.optString("category_id")] ?: "Autres",
+                "${cfg.host}/movie/${enc(cfg.user)}/${enc(cfg.pass)}/$id.$cont", streamId = id))
+        }
+        return cats(cm) to list
+    }
+    fun loadSeries(ctx: Context, cfg: Cfg, refresh: Boolean): Pair<List<Cat>, List<Ch>> {
+        val cm = HashMap<String, String>()
+        val cats = JSONArray(api(ctx, cfg, "get_series_categories", refresh = refresh))
+        for (i in 0 until cats.length()) {
+            val o = cats.getJSONObject(i); cm[o.optString("category_id")] = o.optString("category_name")
+        }
+        val arr = JSONArray(api(ctx, cfg, "get_series", refresh = refresh))
+        val list = ArrayList<Ch>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            list.add(Ch(o.optString("name"), o.optString("cover"),
+                cm[o.optString("category_id")] ?: "Autres", null, o.optString("series_id")))
+        }
+        return cats(cm) to list
+    }
+    fun loadEpisodes(cfg: Cfg, seriesId: String): List<Ch> {
+        val info = org.json.JSONObject(httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=get_series_info&series_id=$seriesId"))
+        val eps = info.optJSONObject("episodes") ?: return emptyList()
+        val out = ArrayList<Ch>()
+        val seasons = eps.keys().asSequence().toList().sortedBy { it.toIntOrNull() ?: 0 }
+        for (se in seasons) {
+            val a = eps.optJSONArray(se) ?: continue
+            for (i in 0 until a.length()) {
+                val e = a.getJSONObject(i); val id = e.optString("id")
+                val cont = e.optString("container_extension", "mp4")
+                val num = e.optString("episode_num")
+                out.add(Ch("S${se}E$num · ${e.optString("title")}", "", "Saison $se",
+                    "${cfg.host}/series/${enc(cfg.user)}/${enc(cfg.pass)}/$id.$cont"))
+            }
+        }
+        return out
+    }
+    private fun cats(cm: Map<String, String>): List<Cat> =
+        listOf(Cat("", "Tous")) + cm.entries.map { Cat(it.key, it.value) }.sortedBy { it.name }
+
+    fun vodInfo(cfg: Cfg, vodId: String): VodInfo {
+        val o = org.json.JSONObject(httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=get_vod_info&vod_id=$vodId"))
+        val i = o.optJSONObject("info") ?: org.json.JSONObject()
+        return VodInfo(
+            i.optString("plot", i.optString("description", "")),
+            i.optString("rating", ""),
+            i.optString("genre", ""),
+            i.optString("duration", ""),
+            i.optString("director", ""),
+            i.optString("cast", i.optString("actors", "")),
+            i.optString("movie_image", i.optString("cover_big", "")),
+            i.optString("youtube_trailer", "")
+        )
+    }
+
+    fun shortEpg(cfg: Cfg, streamId: String): Pair<String?, String?> {
+        return try {
+            val o = org.json.JSONObject(httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=get_short_epg&stream_id=$streamId&limit=2"))
+            val arr = o.optJSONArray("epg_listings") ?: return null to null
+            fun dec(idx: Int): String? {
+                if (idx >= arr.length()) return null
+                val t = arr.getJSONObject(idx).optString("title", "")
+                return try { String(Base64.decode(t, Base64.DEFAULT)).trim().ifEmpty { null } } catch (e: Exception) { t.ifEmpty { null } }
+            }
+            dec(0) to dec(1)
+        } catch (e: Exception) { null to null }
+    }
+}
+
+/* ---------------- Activity ---------------- */
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { App() } }
+    }
+}
+
+/* ---------------- UI ---------------- */
+@Composable
+fun App() {
+    val ctx = LocalContextSafe()
+    var sources by remember { mutableStateOf(loadSources(ctx)) }
+    var screen by remember { mutableStateOf(if (sources.isEmpty()) "setup" else "main") }
+    when (screen) {
+        "setup" -> SetupScreen(
+            canCancel = sources.isNotEmpty(),
+            onAdded = { cfg -> val ns = sources + cfg; saveSources(ctx, ns); sources = ns; screen = "main" },
+            onCancel = { screen = "main" }
+        )
+        "sources" -> SourcesScreen(
+            sources = sources,
+            onAdd = { screen = "setup" },
+            onDelete = { idx ->
+                val ns = sources.toMutableList().also { it.removeAt(idx) }
+                saveSources(ctx, ns); sources = ns
+                if (ns.isEmpty()) screen = "setup"
+            },
+            onBack = { screen = "main" }
+        )
+        else -> MainScreen(sources) { screen = "sources" }
+    }
+}
+
+@Composable
+fun LocalContextSafe(): Context = androidx.compose.ui.platform.LocalContext.current
+
+fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) { if (c is Activity) return c; c = c.baseContext }
+    return null
+}
+
+@Composable
+fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit) {
+    val ctx = LocalContextSafe()
+    var name by remember { mutableStateOf("") }
+    var host by remember { mutableStateOf("http://") }
+    var user by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var ext by remember { mutableStateOf("m3u8") }
+    var error by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    Column(
+        Modifier.fillMaxSize().background(Color(0xFF0D1117))
+            .verticalScroll(rememberScrollState()).padding(24.dp)
+    ) {
+        Spacer(Modifier.height(24.dp))
+        Text(if (canCancel) "Ajouter une playlist" else "Mon lecteur IPTV", color = Color.White, fontSize = 24.sp)
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(name, { name = it }, label = { Text("Nom de la playlist (optionnel)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(host, { host = it }, label = { Text("Hôte (ex: http://mon-serveur.com:8080)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(user, { user = it }, label = { Text("Nom d'utilisateur") },
+            singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(pass, { pass = it }, label = { Text("Mot de passe") },
+            singleLine = true, visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions.Default, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        Row {
+            FilterChip(ext == "m3u8", { ext = "m3u8" }, { Text("HLS (.m3u8)") })
+            Spacer(Modifier.width(8.dp))
+            FilterChip(ext == "ts", { ext = "ts" }, { Text("MPEG-TS (.ts)") })
+        }
+        Spacer(Modifier.height(18.dp))
+        Button(
+            onClick = {
+                if (host.isBlank() || user.isBlank() || pass.isBlank()) { error = "Remplis tous les champs."; return@Button }
+                loading = true; error = ""
+                val c = Cfg(host.trim().trimEnd('/'), user.trim(), pass.trim(), ext, name.trim())
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { Api.loadLive(ctx, c, refresh = true) }   // test de connexion
+                        onAdded(c)
+                    } catch (e: Exception) {
+                        error = "Échec : ${e.message ?: e}"
+                    } finally { loading = false }
+                }
+            },
+            enabled = !loading, modifier = Modifier.fillMaxWidth()
+        ) { Text(if (loading) "Connexion…" else "Valider la playlist") }
+        if (canCancel) {
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Annuler") }
+        }
+        if (error.isNotEmpty()) { Spacer(Modifier.height(12.dp)); Text(error, color = Color(0xFFF85149)) }
+    }
+}
+
+@Composable
+fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).padding(16.dp)) {
+        TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF3B82F6)) }
+        Text("Mes playlists", color = Color.White, fontSize = 22.sp)
+        Spacer(Modifier.height(12.dp))
+        LazyColumn(Modifier.weight(1f)) {
+            items(sources.size) { idx ->
+                val s = sources[idx]
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(s.name.ifEmpty { "Source ${idx + 1}" }, color = Color.White, fontSize = 16.sp)
+                        Text(s.host, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1)
+                    }
+                    TextButton(onClick = { onDelete(idx) }) { Text("Supprimer", color = Color(0xFFF85149)) }
+                }
+                Divider(color = Color(0x11FFFFFF))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text("➕ Ajouter une playlist") }
+    }
+}
+
+@Composable
+fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
+    val ctx = LocalContextSafe()
+    val scope = rememberCoroutineScope()
+    val memCache = remember { mutableStateMapOf<String, List<Ch>>() }
+    var section by remember { mutableStateOf("live") }
+    var items by remember { mutableStateOf(listOf<Ch>()) }
+    var selCat by remember { mutableStateOf("") }
+    var search by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var playing by remember { mutableStateOf<Ch?>(null) }
+    var vodInfo by remember { mutableStateOf<Ch?>(null) }
+    var episodes by remember { mutableStateOf<List<Ch>?>(null) }
+    var epTitle by remember { mutableStateOf("") }
+    var qualityPick by remember { mutableStateOf<List<Ch>?>(null) }
+    var playQueue by remember { mutableStateOf<List<Ch>?>(null) }
+    var showCats by remember { mutableStateOf(false) }
+    var showCatSettings by remember { mutableStateOf(false) }
+    var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
+
+    fun srcOf(ch: Ch): Cfg = sources.getOrElse(ch.srcIdx) { sources.first() }
+
+    fun loadSection(sec: String, forceRefresh: Boolean = false) {
+        episodes = null; selCat = ""; search = ""
+        val cached = memCache[sec]
+        if (cached != null && !forceRefresh) { items = cached; loading = false; return }
+        loading = true
+        scope.launch {
+            val merged = withContext(Dispatchers.IO) {
+                val acc = ArrayList<Ch>()
+                sources.forEachIndexed { idx, src ->
+                    try {
+                        val (_, its) = when (sec) {
+                            "vod" -> Api.loadVod(ctx, src, forceRefresh)
+                            "series" -> Api.loadSeries(ctx, src, forceRefresh)
+                            else -> Api.loadLive(ctx, src, forceRefresh)
+                        }
+                        val sname = src.name.ifEmpty { "Source ${idx + 1}" }
+                        its.forEach { acc.add(it.copy(srcIdx = idx, sourceName = sname)) }
+                    } catch (_: Exception) {}
+                }
+                acc
+            }
+            items = merged; memCache[sec] = merged; loading = false
+        }
+    }
+    fun openPlayer(ch: Ch, queue: List<Ch>? = null) {
+        playQueue = queue
+        if (ch.url != null) {
+            ctx.getSharedPreferences("iptv", 0).edit()
+                .putString("last_name_$section", ch.name)
+                .putString("last_url_$section", ch.url).apply()
+        }
+        playing = ch
+    }
+    fun onItem(ch: Ch) {
+        when {
+            ch.seriesId != null -> {
+                epTitle = ch.name
+                scope.launch {
+                    try { val eps = withContext(Dispatchers.IO) { Api.loadEpisodes(srcOf(ch), ch.seriesId) }; episodes = eps }
+                    catch (_: Exception) { episodes = emptyList() }
+                }
+            }
+            section == "vod" -> vodInfo = ch
+            else -> openPlayer(ch)
+        }
+    }
+    val onGroup: (List<Ch>) -> Unit = { g -> if (g.size == 1) onItem(g[0]) else qualityPick = g }
+    LaunchedEffect(section) { loadSection(section) }
+
+    if (playing != null) {
+        PlayerScreen(playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!), playlist = playQueue) { playing = null }
+        return
+    }
+    if (vodInfo != null) {
+        VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), onPlay = { val c = vodInfo!!; vodInfo = null; openPlayer(c) }, onBack = { vodInfo = null })
+        return
+    }
+
+    // Boîte de choix de qualité (doublons)
+    qualityPick?.let { variants ->
+        AlertDialog(
+            onDismissRequest = { qualityPick = null },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { qualityPick = null }) { Text("Annuler") } },
+            title = { Text("Choisir la version") },
+            text = {
+                Column {
+                    variants.forEach { v ->
+                        TextButton(onClick = { qualityPick = null; onItem(v) }) { Text(qualityLabel(v)) }
+                    }
+                }
+            }
+        )
+    }
+
+    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117))) {
+        Row(Modifier.fillMaxWidth().background(Color(0xFF161B22)).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            SectionBtn("Live TV", section == "live") { section = "live" }
+            SectionBtn("Films", section == "vod") { section = "vod" }
+            SectionBtn("Séries", section == "series") { section = "series" }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { loadSection(section, forceRefresh = true) }) { Text("↻") }
+            TextButton(onClick = onManageSources) { Text("Playlists") }
+        }
+        OutlinedTextField(search, { search = it }, label = { Text("Rechercher…") },
+            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+
+        val detail = episodes
+        if (detail != null) {
+            Row(Modifier.fillMaxWidth().clickable { episodes = null }.padding(12.dp)) {
+                Text("← Retour · $epTitle", color = Color(0xFF3B82F6))
+            }
+            val detFiltered = detail.filter { it.name.contains(search, true) }
+            ChannelList(detFiltered.map { listOf(it) }) { g -> openPlayer(g[0], detFiltered) }
+            return@Column
+        }
+
+        if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
+
+        val sp = ctx.getSharedPreferences("iptv", 0)
+        val lastUrl = sp.getString("last_url_$section", null)
+        val lastName = sp.getString("last_name_$section", null)
+        if (lastUrl != null) {
+            Button(
+                onClick = { openPlayer(Ch(lastName ?: "Dernière lecture", "", "", lastUrl)) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+            ) { Text("▶ Reprendre : ${lastName ?: ""}", maxLines = 1) }
+        }
+
+        val allCats = remember(items) { items.map { it.group }.distinct().sortedBy { it.lowercase() } }
+        val shown = items.filter {
+            it.group !in hiddenCats &&
+                (selCat.isEmpty() || it.group == selCat) &&
+                it.name.contains(search, true)
+        }
+        // Regroupe les variantes (même contenu en plusieurs qualités / sources)
+        val groups = remember(shown) { shown.groupBy { normKey(it.name) }.values.toList() }
+
+        // En-tête : catégorie active + bouton pour ouvrir le menu
+        Row(Modifier.fillMaxWidth().clickable { showCats = true }.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (selCat.isEmpty()) "Toutes les catégories" else selCat,
+                color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
+            Text("Catégories ☰", color = Color(0xFF3B82F6), fontSize = 13.sp)
+        }
+
+        Box(Modifier.fillMaxSize()) {
+            if (section == "vod" || section == "series") ChannelGrid(groups, onGroup) else ChannelList(groups, onGroup)
+
+            if (showCats) {
+                Box(Modifier.fillMaxSize().clickable { showCats = false }.background(Color(0x99000000)))
+                Column(
+                    Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(270.dp)
+                        .background(Color(0xFF161B22)).padding(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Catégories", color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { showCatSettings = true }) { Text("⚙", fontSize = 18.sp) }
+                    }
+                    Divider(color = Color(0x22FFFFFF))
+                    LazyColumn(Modifier.weight(1f)) {
+                        item {
+                            Text("Toutes les catégories",
+                                color = if (selCat.isEmpty()) Color(0xFF3B82F6) else Color.White,
+                                modifier = Modifier.fillMaxWidth().clickable { selCat = ""; showCats = false }.padding(vertical = 12.dp))
+                        }
+                        items(allCats.filter { it !in hiddenCats }) { g ->
+                            Text(g, color = if (selCat == g) Color(0xFF3B82F6) else Color.White, maxLines = 1,
+                                modifier = Modifier.fillMaxWidth().clickable { selCat = g; showCats = false }.padding(vertical = 12.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showCatSettings) {
+            AlertDialog(
+                onDismissRequest = { showCatSettings = false },
+                confirmButton = { TextButton(onClick = { showCatSettings = false }) { Text("Fermer") } },
+                title = { Text("Catégories visibles") },
+                text = {
+                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                        items(allCats) { g ->
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Checkbox(
+                                    checked = g !in hiddenCats,
+                                    onCheckedChange = { checked ->
+                                        val ns = hiddenCats.toMutableSet()
+                                        if (checked) ns.remove(g) else ns.add(g)
+                                        hiddenCats = ns; saveHidden(ctx, section, ns)
+                                        if (!checked && selCat == g) selCat = ""
+                                    }
+                                )
+                                Text(g, color = Color.White, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun SectionBtn(label: String, active: Boolean, onClick: () -> Unit) {
+    Button(onClick = onClick,
+        colors = ButtonDefaults.buttonColors(containerColor = if (active) Color(0xFF3B82F6) else Color(0xFF1C2430)),
+        modifier = Modifier.padding(end = 6.dp)) { Text(label, fontSize = 13.sp) }
+}
+
+@Composable
+fun ChannelList(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
+    if (groups.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Rien ici.", color = Color.Gray) }; return }
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(groups.take(3000)) { g ->
+            val ch = g[0]
+            Row(Modifier.fillMaxWidth().clickable { onClick(g) }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (ch.logo.isNotEmpty()) {
+                    AsyncImage(
+                        model = ch.logo, contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text(ch.name, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                if (g.size > 1) QualityBadge(g.size)
+                if (ch.seriesId != null) Text("›", color = Color.Gray, fontSize = 18.sp)
+            }
+            Divider(color = Color(0x11FFFFFF))
+        }
+    }
+}
+
+@Composable
+fun QualityBadge(n: Int) {
+    Box(
+        Modifier.padding(start = 6.dp).background(Color(0xFF3B82F6), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+    ) { Text("×$n", color = Color.White, fontSize = 11.sp) }
+}
+
+@Composable
+fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
+    if (groups.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Rien ici.", color = Color.Gray) }; return }
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(110.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(8.dp)
+    ) {
+        items(groups.take(3000)) { g ->
+            val ch = g[0]
+            Column(Modifier.padding(6.dp).clickable { onClick(g) }) {
+                Box {
+                    AsyncImage(
+                        model = ch.logo.ifEmpty { null },
+                        contentDescription = ch.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430))
+                    )
+                    if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { QualityBadge(g.size) }
+                }
+                Text(
+                    ch.name, color = Color.White, fontSize = 12.sp, maxLines = 2,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, onBack: () -> Unit) {
+    val ctx = LocalContextSafe()
+    val activity = remember { ctx.findActivity() }
+    var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
+    val liveStreamId = ch.streamId
+    if (!resumable && liveStreamId != null) {
+        LaunchedEffect(liveStreamId) {
+            epg = try { withContext(Dispatchers.IO) { Api.shortEpg(cfg, liveStreamId) } } catch (_: Exception) { null }
+        }
+    }
+    val prefs = remember { ctx.getSharedPreferences("iptv", 0) }
+    fun posKeyFor(u: String?): String? = if (resumable && u != null) "pos_" + u.hashCode() else null
+    var curUrl by remember { mutableStateOf(ch.url) }
+    val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    val player = remember {
+        ExoPlayer.Builder(ctx).build().apply {
+            ch.url?.let {
+                setMediaItem(MediaItem.fromUri(it))
+                val saved = posKeyFor(it)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
+                if (saved > 5000) seekTo(saved)
+                prepare(); playWhenReady = true
+            }
+        }
+    }
+
+    // Lecture auto de l'épisode suivant (si une file de lecture est fournie)
+    DisposableEffect(Unit) {
+        val l = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED && playlist != null) {
+                    val idx = playlist.indexOfFirst { it.url == curUrl }
+                    val nurl = if (idx >= 0 && idx + 1 < playlist.size) playlist[idx + 1].url else null
+                    if (nurl != null) {
+                        curUrl = nurl
+                        player.setMediaItem(MediaItem.fromUri(nurl))
+                        player.prepare()
+                        val s = posKeyFor(nurl)?.let { prefs.getLong(it, 0L) } ?: 0L
+                        if (s > 5000) player.seekTo(s)
+                        player.play()
+                    }
+                }
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+
+    var resize by remember { mutableIntStateOf(0) } // 0=Ajusté 1=Zoom 2=Étiré
+    val resizeModes = intArrayOf(
+        AspectRatioFrameLayout.RESIZE_MODE_FIT,
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+        AspectRatioFrameLayout.RESIZE_MODE_FILL
+    )
+    val resizeLabels = arrayOf("Ajusté", "Zoom", "Étiré")
+
+    var boxW by remember { mutableIntStateOf(1) }
+    var boxH by remember { mutableIntStateOf(1) }
+    var hud by remember { mutableStateOf("") }
+    val maxVol = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var vol by remember { mutableFloatStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol) }
+    var bright by remember { mutableFloatStateOf(0.5f) }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+    fun savePos() {
+        val posKey = posKeyFor(curUrl)
+        if (posKey != null) {
+            val d = player.duration
+            if (d > 0 && player.currentPosition > d - 20000) prefs.edit().remove(posKey).apply()
+            else prefs.edit().putLong(posKey, player.currentPosition).apply()
+        }
+    }
+
+    // Pause en arrière-plan + plein écran paysage + barres masquées ; tout est restauré à la sortie
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val prevOrientation = activity?.requestedOrientation
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val window = activity?.window
+        val controller = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) { savePos(); player.pause() }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            savePos()
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            player.release()
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            if (prevOrientation != null) activity?.requestedOrientation = prevOrientation
+        }
+    }
+    BackHandler { onBack() }
+    LaunchedEffect(hud) { if (hud.isNotEmpty()) { kotlinx.coroutines.delay(800); hud = "" } }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .onSizeChanged { boxW = it.width; boxH = it.height }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { playerViewRef?.let { pv -> if (pv.isControllerFullyVisible) pv.hideController() else pv.showController() } },
+                    onDoubleTap = { offset ->
+                        val d = if (offset.x < boxW / 2f) -10000L else 10000L
+                        player.seekTo((player.currentPosition + d).coerceAtLeast(0L))
+                        hud = if (d < 0) "⏪ -10 s" else "⏩ +10 s"
+                    }
+                )
+            }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragEnd = { hud = "" },
+                    onVerticalDrag = { change, dragAmount ->
+                        val delta = -dragAmount / boxH.toFloat().coerceAtLeast(1f)
+                        if (change.position.x < boxW / 2f) {
+                            bright = (bright + delta).coerceIn(0.01f, 1f)
+                            activity?.window?.let { w -> w.attributes = w.attributes.apply { screenBrightness = bright } }
+                            hud = "☀️ ${(bright * 100).toInt()} %"
+                        } else {
+                            vol = (vol + delta).coerceIn(0f, 1f)
+                            audio.setStreamVolume(AudioManager.STREAM_MUSIC, (vol * maxVol).toInt(), 0)
+                            hud = "🔊 ${(vol * 100).toInt()} %"
+                        }
+                    }
+                )
+            }
+    ) {
+        AndroidView(
+            factory = { PlayerView(it).apply { this.player = player; useController = true; playerViewRef = this } },
+            update = { it.resizeMode = resizeModes[resize] },
+            modifier = Modifier.fillMaxSize()
+        )
+        TextButton(
+            onClick = onBack,
+            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                .background(Color(0x99000000), RoundedCornerShape(8.dp))
+        ) { Text("← Retour", color = Color.White) }
+        TextButton(
+            onClick = { resize = (resize + 1) % resizeModes.size },
+            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                .background(Color(0x99000000), RoundedCornerShape(8.dp))
+        ) { Text("⛶ ${resizeLabels[resize]}", color = Color.White) }
+        if (resumable) {
+            TextButton(
+                onClick = { player.seekTo(player.currentPosition + 85000) },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(8.dp))
+            ) { Text("⏭ Intro", color = Color.White) }
+        }
+        if (hud.isNotEmpty()) {
+            Box(
+                Modifier.align(Alignment.Center)
+                    .background(Color(0xAA000000), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            ) { Text(hud, color = Color.White, fontSize = 18.sp) }
+        }
+        // EPG (programme en cours / suivant) pour le Live
+        epg?.let { (now, next) ->
+            if (now != null) {
+                Box(
+                    Modifier.align(Alignment.BottomStart).padding(16.dp)
+                        .background(Color(0x99000000), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Column {
+                        Text("En cours : $now", color = Color.White, fontSize = 13.sp, maxLines = 1)
+                        if (next != null) Text("Ensuite : $next", color = Color(0xFFBBBBBB), fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: () -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContextSafe()
+    var info by remember { mutableStateOf<VodInfo?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    val sid = ch.streamId
+    LaunchedEffect(sid) {
+        loading = true
+        try { info = withContext(Dispatchers.IO) { if (sid != null) Api.vodInfo(cfg, sid) else null } }
+        catch (_: Exception) { info = null }
+        finally { loading = false }
+    }
+    BackHandler { onBack() }
+    Column(
+        Modifier.fillMaxSize().background(Color(0xFF0D1117))
+            .verticalScroll(rememberScrollState()).padding(16.dp)
+    ) {
+        TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF3B82F6)) }
+        Row {
+            val img = (info?.image?.ifEmpty { ch.logo } ?: ch.logo)
+            AsyncImage(
+                model = img.ifEmpty { null }, contentDescription = ch.name, contentScale = ContentScale.Crop,
+                modifier = Modifier.width(120.dp).aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430))
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(ch.name, color = Color.White, fontSize = 20.sp, maxLines = 3)
+                info?.let { i ->
+                    val chips = listOfNotNull(
+                        i.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
+                        i.genre.takeIf { it.isNotBlank() },
+                        i.duration.takeIf { it.isNotBlank() }
+                    ).joinToString("  •  ")
+                    if (chips.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(chips, color = Color(0xFF8B98A9), fontSize = 13.sp)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onPlay) { Text("▶ Lire") }
+                info?.trailer?.takeIf { it.isNotBlank() }?.let { tr ->
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = {
+                        val url = if (tr.startsWith("http")) tr
+                        else "https://www.youtube.com/watch?v=" + tr.substringAfterLast("=").substringAfterLast("/").substringBefore("&")
+                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    }) { Text("▶ Bande-annonce") }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        if (loading) Text("Chargement des infos…", color = Color.Gray)
+        info?.let { i ->
+            if (i.director.isNotBlank()) { Text("Réalisation : ${i.director}", color = Color(0xFF8B98A9), fontSize = 13.sp); Spacer(Modifier.height(4.dp)) }
+            if (i.cast.isNotBlank()) { Text("Casting : ${i.cast}", color = Color(0xFF8B98A9), fontSize = 13.sp); Spacer(Modifier.height(12.dp)) }
+            if (i.plot.isNotBlank()) Text(i.plot, color = Color(0xFFCDD6E0), fontSize = 14.sp, lineHeight = 20.sp)
+        }
+    }
+}

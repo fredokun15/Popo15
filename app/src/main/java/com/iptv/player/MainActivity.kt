@@ -87,7 +87,8 @@ data class Ch(
     val streamId: String? = null,  // id Xtream (pour fiche VOD / EPG Live)
     val srcIdx: Int = 0,           // index de la source (playlist) d'origine
     val sourceName: String = "",   // nom de la source, pour le choix de qualité
-    val epgId: String = ""         // epg_channel_id (guide XMLTV)
+    val epgId: String = "",        // epg_channel_id (guide XMLTV)
+    val rating: String = ""        // note (sur 10) pour films / séries
 )
 
 // Clé de regroupement : même contenu malgré les variantes de qualité / source
@@ -229,7 +230,8 @@ object Api {
             val cont = o.optString("container_extension", "mp4")
             list.add(Ch(o.optString("name"), o.optString("stream_icon"),
                 cm[o.optString("category_id")] ?: "Autres",
-                "${cfg.host}/movie/${enc(cfg.user)}/${enc(cfg.pass)}/$id.$cont", streamId = id))
+                "${cfg.host}/movie/${enc(cfg.user)}/${enc(cfg.pass)}/$id.$cont", streamId = id,
+                rating = o.optString("rating", "")))
         }
         return cats(cm) to list
     }
@@ -244,7 +246,8 @@ object Api {
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             list.add(Ch(o.optString("name"), o.optString("cover"),
-                cm[o.optString("category_id")] ?: "Autres", null, o.optString("series_id")))
+                cm[o.optString("category_id")] ?: "Autres", null, o.optString("series_id"),
+                rating = o.optString("rating", "")))
         }
         return cats(cm) to list
     }
@@ -693,27 +696,25 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     .take(18)
             }
         }
-        if (recoGroups.isNotEmpty() && selCat.isEmpty() && search.isEmpty() && !showFavOnly) {
+        if (section == "vod" && recoGroups.isNotEmpty() && selCat.isEmpty() && search.isEmpty() && !showFavOnly) {
             val recoReps = recoGroups.map { it[0] }
             Text("✨ Pour vous", color = Color(0xFFF5A623), fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp, top = 8.dp))
             LazyRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
                 items(recoGroups) { g ->
                     val ch = g[0]
-                    val poster = section == "vod" || section == "series"
                     Column(
-                        Modifier.width(if (poster) 104.dp else 130.dp).padding(end = 10.dp).clickable { onItem(ch, recoReps, g) }
+                        Modifier.width(104.dp).padding(end = 10.dp).clickable { onItem(ch, recoReps, g) }
                     ) {
                         Box(
-                            Modifier.fillMaxWidth()
-                                .then(if (poster) Modifier.aspectRatio(2f / 3f) else Modifier.height(74.dp))
+                            Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                                 .clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430)),
                             contentAlignment = Alignment.Center
                         ) {
                             if (ch.logo.isNotEmpty()) AsyncImage(
-                                model = ch.logo, contentDescription = null,
-                                contentScale = if (poster) ContentScale.Crop else ContentScale.Fit,
+                                model = ch.logo, contentDescription = null, contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             ) else Text("★", color = Color(0xFFF5A623), fontSize = 20.sp)
+                            RatingBadge(ch.rating, Modifier.align(Alignment.BottomStart).padding(4.dp))
                         }
                         Text(ch.name, color = Color(0xFFE6EDF3), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
                     }
@@ -840,6 +841,21 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     }
 }
 
+fun ratingNum(r: String): Double? {
+    val v = r.trim().replace(',', '.').toDoubleOrNull() ?: return null
+    return if (v > 0.0) v else null
+}
+
+@Composable
+fun RatingBadge(rating: String, modifier: Modifier = Modifier) {
+    val v = ratingNum(rating) ?: return
+    Box(
+        modifier.background(Color(0xCC000000), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 2.dp)
+    ) {
+        Text("⭐ ${"%.1f".format(v)}", color = Color(0xFFF5C518), fontSize = 10.sp, maxLines = 1)
+    }
+}
+
 @Composable
 fun SectionBtn(label: String, active: Boolean, onClick: () -> Unit) {
     Button(onClick = onClick,
@@ -944,6 +960,7 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
                             .clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430))
                     )
                     if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { QualityBadge(g.size) }
+                    RatingBadge(ch.rating, Modifier.align(Alignment.BottomStart).padding(4.dp))
                 }
                 Text(
                     ch.name, color = Color.White, fontSize = 12.sp, maxLines = 2,

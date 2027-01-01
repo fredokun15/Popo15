@@ -706,7 +706,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var seriesData by remember { mutableStateOf<SeriesData?>(null) }
     var seriesLoading by remember { mutableStateOf(false) }
     var playQueue by remember { mutableStateOf<List<Ch>?>(null) }
-    var showCats by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var previewCh by remember { mutableStateOf<Ch?>(null) }
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
@@ -720,7 +721,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     fun srcOf(ch: Ch): Cfg = sources.getOrElse(ch.srcIdx) { sources.first() }
 
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
-        seriesData = null; selCat = ""; search = ""
+        seriesData = null; selCat = ""; search = ""; previewCh = null
         val cached = memCache[sec]
         if (cached != null && !forceRefresh) { items = cached; loading = false; return }
         loading = true
@@ -812,38 +813,32 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 SectionBtn("Séries", section == "series") { section = "series" }
                 SectionBtn("⚽ Foot", section == "foot") { section = "foot" }
             }
-            TextButton(onClick = { showFavOnly = !showFavOnly }) {
-                Text(if (showFavOnly) "★" else "☆", color = if (showFavOnly) Color(0xFFF5A623) else Color.White, fontSize = 16.sp)
-            }
+            if (section != "foot") TextButton(onClick = { showSearch = !showSearch; if (!showSearch) search = "" }) { Text("🔍", fontSize = 16.sp) }
             TextButton(onClick = { loadSection(section, forceRefresh = true) }) { Text("↻") }
             TextButton(onClick = onManageSources) { Text("Playlists") }
         }
-        if (section != "foot") OutlinedTextField(search, { search = it }, label = { Text("Rechercher…") },
-            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+        if (showSearch && section != "foot") OutlinedTextField(
+            search, { search = it },
+            label = { Text(if (selCat.isEmpty()) "Rechercher…" else "Rechercher dans $selCat…") },
+            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+        )
 
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
 
         if (section == "foot") { FootballContent(items) { openPlayer(it) }; return@Column }
 
         val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
-        if (recents.isNotEmpty() && !showFavOnly) {
-            Text("Reprendre", color = Color(0xFF8B98A9), fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
-            LazyRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                items(recents) { (u, n) ->
-                    Column(Modifier.width(120.dp).padding(end = 10.dp).clickable { openPlayer(Ch(n, "", "", u)) }) {
-                        Box(Modifier.fillMaxWidth().height(66.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430)),
-                            contentAlignment = Alignment.Center) {
-                            Text("▶", color = Color(0xFF3B82F6), fontSize = 22.sp)
-                        }
-                        Text(n, color = Color(0xFFE6EDF3), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
-                    }
-                }
-            }
+        val allCats = remember(items) { items.map { it.group }.distinct().filter { it.isNotEmpty() } }
+        val visibleCats = remember(allCats, hiddenCats, favCats) {
+            allCats.filter { it !in hiddenCats }
+                .sortedWith(compareByDescending<String> { it in favCats }.thenBy { it.lowercase() })
         }
-
-        // ✨ Pour vous : recommandations (favoris + historique), 100% sur l'appareil
+        val onFavCh: (Ch) -> Unit = { c ->
+            if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) }
+        }
+        // Recommandations (VOD) : favoris + historique, 100% sur l'appareil
         val recoGroups = remember(items, recents, favCh, section) {
-            if (items.isEmpty()) emptyList()
+            if (section != "vod" || items.isEmpty()) emptyList()
             else {
                 val recUrls = recents.map { it.first }.toSet()
                 val score = HashMap<String, Int>()
@@ -858,99 +853,87 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 else items.asSequence()
                     .filter { it.group in score && (it.url == null || (it.url !in recUrls && it.url !in favCh)) }
                     .groupBy { normKey(it.name) }.values
-                    .sortedByDescending { score[it[0].group] ?: 0 }
-                    .take(18)
+                    .sortedByDescending { score[it[0].group] ?: 0 }.take(18).toList()
             }
         }
-        if (section == "vod" && recoGroups.isNotEmpty() && selCat.isEmpty() && search.isEmpty() && !showFavOnly) {
-            val recoReps = recoGroups.map { it[0] }
-            Text("✨ Pour vous", color = Color(0xFFF5A623), fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp, top = 8.dp))
-            LazyRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                items(recoGroups) { g ->
-                    val ch = g[0]
-                    Column(
-                        Modifier.width(104.dp).padding(end = 10.dp).clickable { onItem(ch, recoReps, g) }
-                    ) {
-                        Box(
-                            Modifier.fillMaxWidth().aspectRatio(2f / 3f)
-                                .clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (ch.logo.isNotEmpty()) AsyncImage(
-                                model = ch.logo, contentDescription = null, contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            ) else Text("★", color = Color(0xFFF5A623), fontSize = 20.sp)
-                            RatingBadge(ch.rating, Modifier.align(Alignment.BottomStart).padding(4.dp))
-                        }
-                        Text(ch.name, color = Color(0xFFE6EDF3), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+
+        Row(Modifier.fillMaxSize()) {
+            // ----- Menu permanent à gauche : filtres + catégories + favoris -----
+            Column(
+                Modifier.width(140.dp).fillMaxHeight().background(Color(0xFF10151C)).padding(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (showFavOnly) "★ Favoris" else "☆ Favoris",
+                        color = if (showFavOnly) Color(0xFFF5A623) else Color(0xFF8B98A9), fontSize = 11.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showFavOnly = !showFavOnly }.padding(6.dp)
+                    )
+                    Text(
+                        "⚙", fontSize = 15.sp, color = Color(0xFFCAD4E0),
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showCatSettings = true }.padding(6.dp)
+                    )
+                }
+                Divider(color = Color(0x14FFFFFF))
+                LazyColumn(Modifier.weight(1f)) {
+                    item {
+                        Text(
+                            "Toutes", fontSize = 13.sp, maxLines = 1,
+                            color = if (selCat.isEmpty()) Color(0xFF3B82F6) else Color(0xFFE6EDF3),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(8.dp))
+                                .background(if (selCat.isEmpty()) Color(0x333B82F6) else Color.Transparent)
+                                .clickable { selCat = "" }.padding(horizontal = 8.dp, vertical = 10.dp)
+                        )
+                    }
+                    items(visibleCats) { g ->
+                        CatRow(g, selCat == g, g in favCats,
+                            onPick = { selCat = if (selCat == g) "" else g },
+                            onFav = { favCats = if (g in favCats) favCats - g else favCats + g; saveFavCats(ctx, section, favCats) })
                     }
                 }
             }
-        }
 
-        val allCats = remember(items) { items.map { it.group }.distinct().sortedBy { it.lowercase() } }
-        val shown = items.filter {
-            it.group !in hiddenCats &&
-                (selCat.isEmpty() || it.group == selCat) &&
-                (!showFavOnly || (it.url != null && it.url in favCh)) &&
-                it.name.contains(search, true)
-        }
-        // Regroupe les variantes (même contenu en plusieurs qualités / sources)
-        val groups = remember(shown) { shown.groupBy { normKey(it.name) }.values.toList() }
-
-        // En-tête : catégorie active + bouton pour ouvrir le menu
-        Row(Modifier.fillMaxWidth().clickable { showCats = true }.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(if (selCat.isEmpty()) "Toutes les catégories" else selCat,
-                color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
-            Text("Catégories ☰", color = Color(0xFF3B82F6), fontSize = 13.sp)
-        }
-
-        Box(Modifier.fillMaxSize()) {
-            val reps = remember(groups) { groups.map { it[0] } }
-            val onGroup: (List<Ch>) -> Unit = { g -> onItem(g[0], reps, g) }
-            val onFavCh: (Ch) -> Unit = { c ->
-                if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) }
+            // ----- Centre -----
+            val filtered = items.filter {
+                it.group !in hiddenCats &&
+                    (selCat.isEmpty() || it.group == selCat) &&
+                    (!showFavOnly || (it.url != null && it.url in favCh)) &&
+                    it.name.contains(search, true)
             }
-            if (section == "vod" || section == "series") ChannelGrid(groups, onGroup)
-            else ChannelList(groups, true, favCh, onFavCh, epgReady, onGroup)
+            val groups = filtered.groupBy { normKey(it.name) }.values.toList()
+            val reps = groups.map { it[0] }
+            val onGroup: (List<Ch>) -> Unit = { g -> onItem(g[0], reps, g) }
+            val railsMode = (section == "vod" || section == "series") && selCat.isEmpty() && search.isEmpty() && !showFavOnly
 
-            if (showCats) {
-                Box(Modifier.fillMaxSize().clickable { showCats = false }.background(Color(0x99000000)))
-                Column(
-                    Modifier.align(Alignment.CenterStart).fillMaxHeight().width(285.dp)
-                        .background(Color(0xFF161B22)).padding(8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Catégories", color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { showCatSettings = true }) { Text("⚙", fontSize = 18.sp) }
-                    }
-                    Divider(color = Color(0x22FFFFFF))
-                    val visibleCats = allCats.filter { it !in hiddenCats }
-                    val favVisible = visibleCats.filter { it in favCats }
-                    val others = visibleCats.filter { it !in favCats }
-                    LazyColumn(Modifier.weight(1f)) {
-                        item {
-                            Text("Toutes les catégories", fontSize = 14.sp, maxLines = 1,
-                                color = if (selCat.isEmpty()) Color(0xFF3B82F6) else Color(0xFFE6EDF3),
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selCat.isEmpty()) Color(0x333B82F6) else Color.Transparent)
-                                    .clickable { selCat = ""; showCats = false }.padding(horizontal = 10.dp, vertical = 11.dp))
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                when {
+                    railsMode -> {
+                        val recentGroups = remember(recents, items) {
+                            recents.map { (u, n) -> items.find { it.url == u }?.let { listOf(it) } ?: listOf(Ch(n, "", "", u)) }
                         }
-                        if (favVisible.isNotEmpty()) {
-                            item { Text("★ Favoris", color = Color(0xFFF5A623), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)) }
-                            items(favVisible) { g ->
-                                CatRow(g, selCat == g, true, onPick = { selCat = g; showCats = false },
-                                    onFav = { favCats = favCats - g; saveFavCats(ctx, section, favCats) })
+                        val catReps = remember(visibleCats, items, hiddenCats) {
+                            val byCat = items.filter { it.group.isNotEmpty() && it.group !in hiddenCats }.groupBy { it.group }
+                            visibleCats.mapNotNull { c -> byCat[c]?.let { chs -> c to chs.groupBy { normKey(it.name) }.map { it.value[0] } } }
+                        }
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            item { Rail("▶ Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
+                            item { Rail("✨ Pour vous", recoGroups, null) { g -> onItem(g[0], recoGroups.map { it[0] }, g) } }
+                            items(catReps) { (cat, creps) ->
+                                Rail(cat, creps.take(20), onTitle = { selCat = cat }) { g -> onItem(g[0], creps, g) }
                             }
-                            item { Divider(color = Color(0x22FFFFFF)) }
-                        }
-                        items(others) { g ->
-                            CatRow(g, selCat == g, false, onPick = { selCat = g; showCats = false },
-                                onFav = { favCats = favCats + g; saveFavCats(ctx, section, favCats) })
                         }
                     }
+                    section == "live" -> {
+                        Column(Modifier.fillMaxSize()) {
+                            previewCh?.let { pc ->
+                                LivePreview(pc, epgReady) { openPlayer(pc) }
+                                Divider(color = Color(0x14FFFFFF))
+                            }
+                            Box(Modifier.weight(1f)) {
+                                ChannelList(groups, true, favCh, onFavCh, epgReady) { g -> previewCh = g[0] }
+                            }
+                        }
+                    }
+                    else -> ChannelGrid(groups, onGroup)
                 }
             }
         }
@@ -1104,6 +1087,66 @@ fun QualityBadge(n: Int) {
         Modifier.padding(start = 6.dp).background(Color(0xFF3B82F6), RoundedCornerShape(10.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp)
     ) { Text("×$n", color = Color.White, fontSize = 11.sp) }
+}
+
+// Rangée horizontale façon Netflix (une catégorie = une ligne qui défile)
+@Composable
+fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: (List<Ch>) -> Unit) {
+    if (groups.isEmpty()) return
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, color = Color.White, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+        if (onTitle != null) Text("Tout ›", color = Color(0xFF3B82F6), fontSize = 12.sp, modifier = Modifier.clickable { onTitle() })
+    }
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
+        items(groups) { g ->
+            val ch = g[0]
+            Column(Modifier.width(104.dp).padding(end = 10.dp).clickable { onItem(g) }) {
+                Box(
+                    Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    else Text("▶", color = Color(0xFF3B82F6), fontSize = 18.sp)
+                    if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { QualityBadge(g.size) }
+                    RatingBadge(ch.rating, Modifier.align(Alignment.BottomStart).padding(4.dp))
+                }
+                Text(ch.name, color = Color(0xFFE6EDF3), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+    }
+}
+
+// Aperçu d'une chaîne Live dans un cadre (avec EPG) ; clic = plein écran
+@Composable
+fun LivePreview(ch: Ch, epgReady: Int, onFullscreen: () -> Unit) {
+    val ctx = LocalContextSafe()
+    val player = remember { ExoPlayer.Builder(ctx).build().apply { playWhenReady = true } }
+    LaunchedEffect(ch.url) {
+        val u = ch.url
+        if (u != null) { player.setMediaItem(MediaItem.fromUri(u)); player.prepare(); player.play() }
+    }
+    DisposableEffect(Unit) { onDispose { player.release() } }
+    val now = remember(ch.epgId, ch.srcIdx, epgReady) { EpgStore.nowNext(ch.srcIdx, ch.epgId) }
+    Column(Modifier.fillMaxWidth().background(Color(0xFF0D1117)).padding(8.dp)) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black).clickable { onFullscreen() }
+        ) {
+            AndroidView(
+                factory = { PlayerView(it).apply { this.player = player; useController = false } },
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                Text("⛶ Plein écran", color = Color.White, fontSize = 10.sp)
+            }
+        }
+        Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1, modifier = Modifier.padding(top = 6.dp))
+        if (ch.sourceName.isNotBlank()) Text("Playlist : ${ch.sourceName}", color = Color(0xFF66738A), fontSize = 11.sp, maxLines = 1)
+        now.first?.let { Text("En cours : $it", color = Color(0xFFCAD4E0), fontSize = 12.sp, maxLines = 2, modifier = Modifier.padding(top = 2.dp)) }
+        now.second?.let { Text("Ensuite : $it", color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1) }
+    }
 }
 
 @Composable

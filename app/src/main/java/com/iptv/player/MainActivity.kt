@@ -1076,7 +1076,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                                 Divider(color = Color(0x14FFFFFF))
                             }
                             Box(Modifier.weight(1f)) {
-                                ChannelList(groups, true, favCh, onFavCh, epgReady) { g -> previewCh = g[0] }
+                                ChannelList(groups, true, favCh, onFavCh, epgReady, multiSource = sources.size > 1) { g -> previewCh = g[0] }
                             }
                         }
                     }
@@ -1223,6 +1223,7 @@ fun ChannelList(
     favUrls: Set<String>,
     onFav: (Ch) -> Unit,
     epgReady: Int,
+    multiSource: Boolean = false,
     onClick: (List<Ch>) -> Unit
 ) {
     if (groups.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Rien ici.", color = Color.Gray) }; return }
@@ -1244,9 +1245,19 @@ fun ChannelList(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
-                    if (liveEpg && ch.epgId.isNotEmpty()) {
-                        val now = remember(epgReady, ch.epgId, ch.srcIdx) { EpgStore.nowNext(ch.srcIdx, ch.epgId).first }
-                        if (!now.isNullOrBlank()) Text(now, color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (multiSource) {
+                            g.map { it.sourceName }.filter { it.isNotBlank() }.distinct().take(2).forEach { sn ->
+                                Box(
+                                    Modifier.padding(end = 5.dp, top = 2.dp).clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0x333B82F6)).padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) { Text(sn, color = Color(0xFF9DB7FF), fontSize = 10.sp, maxLines = 1) }
+                            }
+                        }
+                        if (liveEpg && ch.epgId.isNotEmpty()) {
+                            val now = remember(epgReady, ch.epgId, ch.srcIdx) { EpgStore.nowNext(ch.srcIdx, ch.epgId).first }
+                            if (!now.isNullOrBlank()) Text(now, color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1)
+                        }
                     }
                 }
                 if (g.size > 1) QualityBadge(g.size)

@@ -476,6 +476,106 @@ object Stalker {
         if (list.isEmpty() && gm.isNotEmpty()) gm.keys.forEach { crawl(it, 60) }
         return emptyList<Cat>() to list
     }
+
+    private fun genres(t: Tok, cfg: Cfg, type: String): HashMap<String, String> {
+        val gm = HashMap<String, String>()
+        try {
+            val jsG = org.json.JSONObject(req(t.ep, cfg, t.token, "type=$type&action=get_categories&JsHttpRequest=1-xml")).opt("js")
+            val ga = when (jsG) { is JSONArray -> jsG; is org.json.JSONObject -> jsG.optJSONArray("data"); else -> null }
+            if (ga != null) for (i in 0 until ga.length()) {
+                val o = ga.getJSONObject(i); gm[o.optString("id")] = o.optString("title").ifBlank { o.optString("name") }
+            }
+        } catch (_: Exception) {}
+        return gm
+    }
+
+    // Séries du portail Stalker (liste des émissions ; épisodes via seriesInfo)
+    fun loadSeries(cfg: Cfg): Pair<List<Cat>, List<Ch>> {
+        val t = auth(cfg)
+        val gm = genres(t, cfg, "series")
+        val list = ArrayList<Ch>()
+        fun addShow(o: org.json.JSONObject) {
+            val id = o.optString("id")
+            val genre = gm[o.optString("category_id")] ?: "Séries"
+            var logo = o.optString("screenshot_uri").ifBlank { o.optString("cover").ifBlank { o.optString("pic") } }
+            if (logo.isNotBlank() && !logo.startsWith("http")) logo = base(cfg.host) + logo
+            val rating = o.optString("rating_imdb").ifBlank { o.optString("rating") }
+            list.add(Ch(o.optString("name"), logo, genre, null, seriesId = "stk:$id", rating = rating))
+        }
+        fun page(cat: String, p: Int): org.json.JSONObject? = try {
+            org.json.JSONObject(req(t.ep, cfg, t.token, "type=series&action=get_ordered_list&category=$cat&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
+        } catch (_: Exception) { null }
+        fun crawl(cat: String, maxPages: Int) {
+            var p = 1; var total = Int.MAX_VALUE; var per = 14
+            while (list.size < 6000 && p <= maxPages) {
+                val js = page(cat, p) ?: break
+                total = js.optInt("total_items", list.size)
+                per = js.optInt("max_page_items", 14).coerceAtLeast(1)
+                val data = js.optJSONArray("data") ?: break
+                if (data.length() == 0) break
+                for (i in 0 until data.length()) addShow(data.getJSONObject(i))
+                if (list.size >= total || data.length() < per) break
+                p++
+            }
+        }
+        crawl("*", 300)
+        if (list.isEmpty() && gm.isNotEmpty()) gm.keys.forEach { crawl(it, 60) }
+        return emptyList<Cat>() to list
+    }
+
+    // Saisons + épisodes d'une série Stalker
+    fun seriesInfo(cfg: Cfg, seriesId: String, name: String, cover: String): SeriesData {
+        val t = auth(cfg)
+        val id = seriesId.removePrefix("stk:")
+        val map = LinkedHashMap<String, List<Ch>>()
+        val order = ArrayList<String>()
+        var p = 1
+        while (p <= 30) {
+            val js = try {
+                org.json.JSONObject(req(t.ep, cfg, t.token, "type=series&action=get_ordered_list&movie_id=$id&category=0&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
+            } catch (_: Exception) { null } ?: break
+            val data = js.optJSONArray("data") ?: break
+            if (data.length() == 0) break
+            for (i in 0 until data.length()) {
+                val o = data.getJSONObject(i)
+                val cmd = o.optString("cmd")
+                var still = o.optString("screenshot_uri")
+                if (still.isNotBlank() && !still.startsWith("http")) still = base(cfg.host) + still
+                val seriesArr = o.optJSONArray("series")
+                if (seriesArr != null && seriesArr.length() > 0) {
+                    val label = "Saison ${order.size + 1}"
+                    val eps = ArrayList<Ch>()
+                    for (j in 0 until seriesArr.length()) {
+                        val n = seriesArr.optInt(j, j + 1)
+                        eps.add(Ch("E$n", still, label, "stalkerseries://${cfg.host}#$id#ep=$n", cmd = cmd))
+                    }
+                    map[label] = eps; order.add(label)
+                } else {
+                    val label = "Épisodes"
+                    val cur = (map[label]?.toMutableList() ?: ArrayList())
+                    cur.add(Ch(o.optString("name").ifBlank { "Épisode ${cur.size + 1}" }, still, label, "stalkerseries://${cfg.host}#$id#c${cur.size}", cmd = cmd))
+                    map[label] = cur; if (label !in order) order.add(label)
+                }
+            }
+            val per = js.optInt("max_page_items", 14).coerceAtLeast(1)
+            if (data.length() < per) break
+            p++
+        }
+        return SeriesData(name, "", "", "", cover, "", "", order, map)
+    }
+
+    fun createLinkSeries(cfg: Cfg, cmd: String, episode: String): String {
+        if (cmd.isBlank()) return ""
+        fun ask(t: Tok): String {
+            val r = req(t.ep, cfg, t.token, "type=vod&action=create_link&cmd=" + URLEncoder.encode(cmd, "UTF-8") + "&series=$episode&JsHttpRequest=1-xml")
+            return org.json.JSONObject(r).optJSONObject("js")?.optString("cmd", "") ?: ""
+        }
+        var out = try { ask(auth(cfg)) } catch (_: Exception) { "" }
+        if (out.isBlank()) out = try { ask(auth(cfg, force = true)) } catch (_: Exception) { "" }
+        out = out.removePrefix("ffmpeg ").removePrefix("auto ").trim()
+        if (out.contains(" ")) out.split(" ").lastOrNull { it.startsWith("http") }?.let { out = it }
+        return out
+    }
 }
 
 /* ---------------- Guide EPG complet (XMLTV, en cache) ---------------- */
@@ -935,6 +1035,10 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         val u = c.url ?: return null
         if (s.kind != "stalker") return u
         return when {
+            u.startsWith("stalkerseries://") -> {
+                val ep = Regex("#ep=(\\d+)").find(u)?.groupValues?.getOrNull(1)
+                if (ep != null) Stalker.createLinkSeries(s, c.cmd, ep) else Stalker.createLink(s, c.cmd, "vod")
+            }
             u.startsWith("stalkervod://") -> Stalker.createLink(s, c.cmd, "vod")
             u.startsWith("stalker://") -> Stalker.createLink(s, c.cmd, "itv")
             else -> u
@@ -954,7 +1058,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         val (_, its) = when {
                             src.kind == "stalker" -> when (sec) {
                                 "vod" -> Stalker.loadVod(src)
-                                "series" -> (emptyList<Cat>() to emptyList<Ch>())
+                                "series" -> Stalker.loadSeries(src)
                                 else -> Stalker.loadLive(src)
                             }
                             sec == "vod" -> Api.loadVod(ctx, src, forceRefresh)
@@ -981,8 +1085,13 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             ch.seriesId != null -> {
                 seriesLoading = true
                 scope.launch {
-                    try { seriesData = withContext(Dispatchers.IO) { Api.seriesInfo(srcOf(ch), ch.seriesId, ch.name, ch.rating) } }
-                    catch (_: Exception) { seriesData = SeriesData(ch.name, "", ch.rating, "", ch.logo, "", "", emptyList(), emptyMap()) }
+                    try {
+                        val src = srcOf(ch)
+                        seriesData = withContext(Dispatchers.IO) {
+                            if (src.kind == "stalker") Stalker.seriesInfo(src, ch.seriesId!!, ch.name, ch.logo)
+                            else Api.seriesInfo(src, ch.seriesId!!, ch.name, ch.rating)
+                        }
+                    } catch (_: Exception) { seriesData = SeriesData(ch.name, "", ch.rating, "", ch.logo, "", "", emptyList(), emptyMap()) }
                     seriesLoading = false
                 }
             }

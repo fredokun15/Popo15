@@ -396,8 +396,16 @@ object Stalker {
         val t = auth(cfg)
         val gm = HashMap<String, String>()
         try {
-            val ga = org.json.JSONObject(req(t.ep, cfg, t.token, "type=itv&action=get_genres&JsHttpRequest=1-xml")).optJSONArray("js")
-            if (ga != null) for (i in 0 until ga.length()) { val o = ga.getJSONObject(i); gm[o.optString("id")] = o.optString("title") }
+            val jsG = org.json.JSONObject(req(t.ep, cfg, t.token, "type=itv&action=get_genres&JsHttpRequest=1-xml")).opt("js")
+            val ga = when (jsG) {
+                is JSONArray -> jsG
+                is org.json.JSONObject -> jsG.optJSONArray("data")
+                else -> null
+            }
+            if (ga != null) for (i in 0 until ga.length()) {
+                val o = ga.getJSONObject(i)
+                gm[o.optString("id")] = o.optString("title").ifBlank { o.optString("name") }
+            }
         } catch (_: Exception) {}
         val list = ArrayList<Ch>()
         val data = org.json.JSONObject(req(t.ep, cfg, t.token, "type=itv&action=get_all_channels&JsHttpRequest=1-xml"))
@@ -695,6 +703,11 @@ fun App() {
                 saveSources(ctx, ns); sources = ns
                 if (ns.isEmpty()) screen = "setup"
             },
+            onRename = { idx, newName ->
+                val ns = sources.toMutableList()
+                ns[idx] = ns[idx].copy(name = newName)
+                saveSources(ctx, ns); sources = ns
+            },
             onBack = { screen = "main" }
         )
         else -> MainScreen(sources) { screen = "sources" }
@@ -796,7 +809,9 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
 }
 
 @Composable
-fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onBack: () -> Unit) {
+fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onRename: (Int, String) -> Unit, onBack: () -> Unit) {
+    var renameIdx by remember { mutableStateOf(-1) }
+    var renameText by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding().padding(16.dp)) {
         TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF3B82F6)) }
         Text("Mes playlists", color = Color.White, fontSize = 22.sp)
@@ -806,9 +821,16 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
                 val s = sources[idx]
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(s.name.ifEmpty { "Source ${idx + 1}" }, color = Color.White, fontSize = 16.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(s.name.ifEmpty { "Source ${idx + 1}" }, color = Color.White, fontSize = 16.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x1AFFFFFF)).padding(horizontal = 6.dp, vertical = 1.dp)) {
+                                Text(if (s.kind == "stalker") "Stalker" else "Xtream", color = Color(0xFF9DB7FF), fontSize = 10.sp)
+                            }
+                        }
                         Text(s.host, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1)
                     }
+                    TextButton(onClick = { renameIdx = idx; renameText = s.name }) { Text("Renommer", color = Color(0xFF3B82F6)) }
                     TextButton(onClick = { onDelete(idx) }) { Text("Supprimer", color = Color(0xFFF85149)) }
                 }
                 Divider(color = Color(0x11FFFFFF))
@@ -816,6 +838,19 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
         }
         Spacer(Modifier.height(8.dp))
         Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text("➕ Ajouter une playlist") }
+    }
+    if (renameIdx >= 0) {
+        AlertDialog(
+            onDismissRequest = { renameIdx = -1 },
+            containerColor = Color(0xFF161B22),
+            title = { Text("Renommer la playlist", color = Color.White) },
+            text = {
+                OutlinedTextField(renameText, { renameText = it }, singleLine = true,
+                    label = { Text("Alias") }, modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = { PillButton("Enregistrer", filled = true) { onRename(renameIdx, renameText.trim()); renameIdx = -1 } },
+            dismissButton = { PillButton("Annuler") { renameIdx = -1 } }
+        )
     }
 }
 
@@ -836,6 +871,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var playQueue by remember { mutableStateOf<List<Ch>?>(null) }
     var showSearch by remember { mutableStateOf(false) }
     var previewCh by remember { mutableStateOf<Ch?>(null) }
+    var previewGroup by remember { mutableStateOf<List<Ch>?>(null) }
+    var srcFilter by remember { mutableStateOf(-1) } // -1 = toutes les playlists
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
@@ -964,7 +1001,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         if (section == "foot") { FootballContent(items) { openPlayer(it) }; return@Column }
 
         val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
-        val allCats = remember(items) { items.map { it.group }.distinct().filter { it.isNotEmpty() } }
+        val srcItems = remember(items, srcFilter) { if (srcFilter in sources.indices) items.filter { it.srcIdx == srcFilter } else items }
+        val allCats = remember(srcItems) { srcItems.map { it.group }.distinct().filter { it.isNotEmpty() } }
         val orderedAll = remember(allCats, catOrder, favCats) {
             if (catOrder.isNotEmpty()) {
                 val idx = catOrder.withIndex().associate { (i, c) -> c to i }
@@ -1020,6 +1058,23 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showCatSettings = true }.padding(6.dp)
                     )
                 }
+                if (sources.size > 1) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("PLAYLIST", color = Color(0xFF66738A), fontSize = 9.sp, modifier = Modifier.padding(start = 6.dp))
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp)) {
+                        val srcChip: @Composable (String, Int) -> Unit = { label, idx ->
+                            val sel = srcFilter == idx
+                            Text(
+                                label, color = if (sel) Color.White else Color(0xFFB9C2CE), fontSize = 11.sp, maxLines = 1,
+                                modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) Color(0xFF3B82F6) else Color(0x1AFFFFFF))
+                                    .clickable { srcFilter = idx; selCat = "" }.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                        srcChip("Toutes", -1)
+                        sources.forEachIndexed { i, s -> srcChip(s.name.ifEmpty { "Source ${i + 1}" }, i) }
+                    }
+                }
                 Divider(color = Color(0x14FFFFFF))
                 LazyColumn(Modifier.weight(1f)) {
                     item {
@@ -1040,7 +1095,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             }
 
             // ----- Centre -----
-            val filtered = items.filter {
+            val filtered = srcItems.filter {
                 it.group !in hiddenCats &&
                     (selCat.isEmpty() || it.group == selCat) &&
                     (!showFavOnly || (it.url != null && it.url in favCh)) &&
@@ -1054,11 +1109,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when {
                     railsMode -> {
-                        val recentGroups = remember(recents, items) {
-                            recents.map { (u, n) -> items.find { it.url == u }?.let { listOf(it) } ?: listOf(Ch(n, "", "", u)) }
+                        val recentGroups = remember(recents, srcItems) {
+                            recents.map { (u, n) -> srcItems.find { it.url == u }?.let { listOf(it) } ?: listOf(Ch(n, "", "", u)) }
                         }
-                        val catReps = remember(visibleCats, items, hiddenCats) {
-                            val byCat = items.filter { it.group.isNotEmpty() && it.group !in hiddenCats }.groupBy { it.group }
+                        val catReps = remember(visibleCats, srcItems, hiddenCats) {
+                            val byCat = srcItems.filter { it.group.isNotEmpty() && it.group !in hiddenCats }.groupBy { it.group }
                             visibleCats.mapNotNull { c -> byCat[c]?.let { chs -> c to chs.groupBy { normKey(it.name) }.values.toList() } }
                         }
                         LazyColumn(Modifier.fillMaxSize()) {
@@ -1072,11 +1127,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     section == "live" -> {
                         Column(Modifier.fillMaxSize()) {
                             previewCh?.let { pc ->
-                                LivePreview(pc, epgReady, { urlFor(it) }) { openPlayer(pc, reps) }
+                                LivePreview(pc, epgReady, { urlFor(it) }) { openPlayer(pc, reps, previewGroup?.takeIf { it.size > 1 }) }
                                 Divider(color = Color(0x14FFFFFF))
                             }
                             Box(Modifier.weight(1f)) {
-                                ChannelList(groups, true, favCh, onFavCh, epgReady, multiSource = sources.size > 1) { g -> previewCh = g[0] }
+                                ChannelList(groups, true, favCh, onFavCh, epgReady, multiSource = sources.size > 1) { g -> previewCh = g[0]; previewGroup = g }
                             }
                         }
                     }

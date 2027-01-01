@@ -862,11 +862,14 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
 fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, favUrls: Set<String> = emptySet(), onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
-    var uiVisible by remember { mutableStateOf(false) }
+    var uiVisible by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf("") } // "", "quality", "subs", "audio"
     var tracksVer by remember { mutableIntStateOf(0) }
     var showChanList by remember { mutableStateOf(false) }
     var chanSel by remember { mutableIntStateOf(0) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var posMs by remember { mutableLongStateOf(0L) }
+    var durMs by remember { mutableLongStateOf(0L) }
     val focusReq = remember { FocusRequester() }
     val prefs = remember { ctx.getSharedPreferences("iptv", 0) }
     fun posKeyFor(u: String?): String? = if (resumable && u != null) "pos_" + u.hashCode() else null
@@ -942,6 +945,18 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     }
     // Affiche puis masque le nom de la chaîne à chaque changement
     LaunchedEffect(curCh.url, nameFlash) { if (nameFlash) { kotlinx.coroutines.delay(2800); nameFlash = false } }
+    // Position de lecture pour la barre de progression (VOD)
+    LaunchedEffect(Unit) {
+        while (true) {
+            posMs = player.currentPosition
+            durMs = player.duration.coerceAtLeast(0L)
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    // Masquage auto des contrôles après quelques secondes
+    LaunchedEffect(uiVisible, menu, showChanList) {
+        if (uiVisible && menu == "" && !showChanList) { kotlinx.coroutines.delay(4500); uiVisible = false }
+    }
 
     // Lecture auto de l'élément suivant en fin de lecture
     DisposableEffect(Unit) {
@@ -950,6 +965,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 if (state == Player.STATE_ENDED) zap(1)
             }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksVer++ }
+            override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
         }
         player.addListener(l)
         onDispose { player.removeListener(l) }
@@ -1040,9 +1056,8 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = {
-                        uiVisible = !uiVisible
-                        if (!uiVisible) menu = ""
-                        playerViewRef?.let { pv -> if (uiVisible) pv.showController() else pv.hideController() }
+                        if (showChanList) { showChanList = false }
+                        else { uiVisible = !uiVisible; if (!uiVisible) menu = "" }
                     },
                     onDoubleTap = { offset ->
                         val d = if (offset.x < boxW / 2f) -10000L else 10000L
@@ -1070,10 +1085,32 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             }
     ) {
         AndroidView(
-            factory = { PlayerView(it).apply { this.player = player; useController = true; playerViewRef = this } },
+            factory = { c ->
+                PlayerView(c).apply {
+                    this.player = player
+                    useController = false
+                    playerViewRef = this
+                }
+            },
             update = { it.resizeMode = resizeModes[resize] },
             modifier = Modifier.fillMaxSize()
         )
+        // Contrôle central lecture/pause + saut (overlay perso)
+        if (uiVisible && !showChanList) {
+            Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0L)) }) {
+                    Text("⏪", color = Color.White, fontSize = 30.sp)
+                }
+                Spacer(Modifier.width(24.dp))
+                TextButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
+                    Text(if (isPlaying) "⏸" else "▶", color = Color.White, fontSize = 44.sp)
+                }
+                Spacer(Modifier.width(24.dp))
+                TextButton(onClick = { player.seekTo(player.currentPosition + 10000) }) {
+                    Text("⏩", color = Color.White, fontSize = 30.sp)
+                }
+            }
+        }
         TextButton(
             onClick = onBack,
             modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
@@ -1145,6 +1182,20 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             val subs = remember(tv) { trackList(C.TRACK_TYPE_TEXT) }
             val auds = remember(tv) { trackList(C.TRACK_TYPE_AUDIO) }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                if (resumable && durMs > 0) {
+                    Column(Modifier.fillMaxWidth().background(Color(0xE6121722)).padding(horizontal = 12.dp, vertical = 2.dp)) {
+                        Slider(
+                            value = posMs.coerceIn(0L, durMs).toFloat(),
+                            onValueChange = { posMs = it.toLong() },
+                            onValueChangeFinished = { player.seekTo(posMs) },
+                            valueRange = 0f..durMs.toFloat()
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(fmtT(posMs), color = Color.White, fontSize = 11.sp)
+                            Text(fmtT(durMs), color = Color.White, fontSize = 11.sp)
+                        }
+                    }
+                }
                 if (menu == "quality" && qualities != null)
                     PlayerSubMenu(qualities.map { qualityLabel(it) }, qualities.indexOfFirst { it.url == curCh.url }) { i -> playCh(qualities[i]); menu = "" }
                 if (menu == "subs")
@@ -1181,6 +1232,12 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             }
         }
     }
+}
+
+fun fmtT(ms: Long): String {
+    if (ms <= 0) return "0:00"
+    val s = ms / 1000; val h = s / 3600; val m = (s % 3600) / 60; val se = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, se) else "%d:%02d".format(m, se)
 }
 
 @Composable

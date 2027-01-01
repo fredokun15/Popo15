@@ -116,6 +116,12 @@ data class VodInfo(
     val director: String, val cast: String, val image: String, val trailer: String
 )
 
+data class SeriesData(
+    val name: String, val plot: String, val rating: String, val genre: String,
+    val cover: String, val releaseDate: String, val cast: String,
+    val seasons: List<String>, val episodesBySeason: Map<String, List<Ch>>
+)
+
 /* ---------------- Préférences (liste de sources) ---------------- */
 fun saveSources(c: Context, list: List<Cfg>) {
     val arr = JSONArray()
@@ -251,22 +257,37 @@ object Api {
         }
         return cats(cm) to list
     }
-    fun loadEpisodes(cfg: Cfg, seriesId: String): List<Ch> {
-        val info = org.json.JSONObject(httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=get_series_info&series_id=$seriesId"))
-        val eps = info.optJSONObject("episodes") ?: return emptyList()
-        val out = ArrayList<Ch>()
-        val seasons = eps.keys().asSequence().toList().sortedBy { it.toIntOrNull() ?: 0 }
+    fun seriesInfo(cfg: Cfg, seriesId: String, name: String, fallbackRating: String = ""): SeriesData {
+        val root = org.json.JSONObject(httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=get_series_info&series_id=$seriesId"))
+        val info = root.optJSONObject("info") ?: org.json.JSONObject()
+        val epsObj = root.optJSONObject("episodes") ?: org.json.JSONObject()
+        val seasons = epsObj.keys().asSequence().toList().sortedBy { it.toIntOrNull() ?: 0 }
+        val map = LinkedHashMap<String, List<Ch>>()
         for (se in seasons) {
-            val a = eps.optJSONArray(se) ?: continue
+            val a = epsObj.optJSONArray(se) ?: continue
+            val list = ArrayList<Ch>()
             for (i in 0 until a.length()) {
                 val e = a.getJSONObject(i); val id = e.optString("id")
                 val cont = e.optString("container_extension", "mp4")
                 val num = e.optString("episode_num")
-                out.add(Ch("S${se}E$num · ${e.optString("title")}", "", "Saison $se",
+                val eInfo = e.optJSONObject("info")
+                val title = e.optString("title").ifBlank { eInfo?.optString("name") ?: "" }
+                val still = eInfo?.optString("movie_image", "") ?: ""
+                list.add(Ch("E$num · $title", still, "Saison $se",
                     "${cfg.host}/series/${enc(cfg.user)}/${enc(cfg.pass)}/$id.$cont"))
             }
+            map[se] = list
         }
-        return out
+        return SeriesData(
+            name,
+            info.optString("plot", info.optString("description", "")),
+            info.optString("rating", fallbackRating),
+            info.optString("genre", ""),
+            info.optString("cover", info.optString("cover_big", "")),
+            info.optString("releaseDate", info.optString("releasedate", "")),
+            info.optString("cast", info.optString("actors", "")),
+            seasons, map
+        )
     }
     private fun cats(cm: Map<String, String>): List<Cat> =
         listOf(Cat("", "Tous")) + cm.entries.map { Cat(it.key, it.value) }.sortedBy { it.name }
@@ -403,13 +424,16 @@ object EpgStore {
 data class FMatch(val league: String, val home: String, val away: String, val ts: Long)
 
 object Foot {
-    // nom affiché -> id de ligue TheSportsDB
+    // nom affiché -> id de ligue TheSportsDB (seulement les ligues des clubs suivis)
     val LEAGUES = listOf(
-        "Ligue 1" to "4334",
         "Premier League" to "4328",
         "La Liga" to "4335",
-        "Serie A" to "4332",
         "Bundesliga" to "4331"
+    )
+    // On ne garde que les matchs de ces clubs
+    private val CLUBS = listOf(
+        "MANCHESTER CITY", "ARSENAL", "LIVERPOOL", "MANCHESTER UNITED", "CHELSEA",
+        "REAL MADRID", "BARCELONA", "BAYERN"
     )
     private const val KEY = "123" // clé gratuite publique
     private const val MAX_AGE_MS = 6 * 60 * 60 * 1000L // cache 6 h
@@ -453,7 +477,10 @@ object Foot {
                     .optJSONArray("events") ?: return@forEach
                 for (i in 0 until arr.length()) {
                     val e = arr.getJSONObject(i)
-                    out.add(FMatch(name, e.optString("strHomeTeam"), e.optString("strAwayTeam"), parseTs(e)))
+                    val home = e.optString("strHomeTeam"); val away = e.optString("strAwayTeam")
+                    val hk = footKey(home); val ak = footKey(away)
+                    if (CLUBS.any { hk.contains(it) || ak.contains(it) })
+                        out.add(FMatch(name, home, away, parseTs(e)))
                 }
             } catch (_: Exception) {}
         }
@@ -486,6 +513,45 @@ fun teamTokens(name: String): List<String> {
     val junk = setOf("REAL", "ATLETICO", "CLUB", "FOOTBALL", "DEPORTIVO", "UNITED", "CITY", "SPORT", "CALCIO")
     return footKey(name).split(" ").filter { it.length >= 4 && it !in junk }.ifEmpty {
         footKey(name).split(" ").filter { it.length >= 3 }
+    }
+}
+
+/* ---------------- Statut des séries (TVmaze, gratuit, sans clé) ---------------- */
+object Tv {
+    data class Info(val status: String, val nextDate: String)
+
+    private fun get(u: String): String {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 20000; c.requestMethod = "GET"
+        c.setRequestProperty("User-Agent", "IPTVPlayer/1.0")
+        c.inputStream.bufferedReader().use { return it.readText() }
+    }
+    private fun clean(n: String): String {
+        var s = n
+        s = s.replace(Regex("^\\s*[A-Za-z]{2,3}\\s*[|\\-:]\\s*"), "")   // préfixe pays (FR -, EN |…)
+        s = s.replace(Regex("[\\[(]?\\b(19|20)\\d{2}\\b[\\])]?"), "")   // année
+        s = s.replace(Regex("\\b(4K|UHD|FHD|HD|HEVC|VF|VOSTFR|VOST|MULTI|FR|EN)\\b", RegexOption.IGNORE_CASE), "")
+        s = s.replace("|", " ").replace(Regex("\\s+"), " ").trim()
+        return s
+    }
+    // Cache mémoire simple (par nom nettoyé) pour éviter de refrapper TVmaze
+    private val cache = HashMap<String, Info?>()
+    fun lookup(name: String): Info? {
+        val q = clean(name).ifBlank { return null }
+        cache[q]?.let { return it }
+        if (cache.containsKey(q)) return null
+        val res = try {
+            val o = org.json.JSONObject(get("https://api.tvmaze.com/singlesearch/shows?q=" + URLEncoder.encode(q, "UTF-8")))
+            val status = o.optString("status", "")
+            var next = ""
+            val href = o.optJSONObject("_links")?.optJSONObject("nextepisode")?.optString("href", "") ?: ""
+            if (href.isNotBlank()) {
+                try { next = org.json.JSONObject(get(href)).optString("airdate", "") } catch (_: Exception) {}
+            }
+            Info(status, next)
+        } catch (_: Exception) { null }
+        cache[q] = res
+        return res
     }
 }
 
@@ -630,8 +696,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf<Ch?>(null) }
     var vodInfo by remember { mutableStateOf<Ch?>(null) }
-    var episodes by remember { mutableStateOf<List<Ch>?>(null) }
-    var epTitle by remember { mutableStateOf("") }
+    var seriesData by remember { mutableStateOf<SeriesData?>(null) }
+    var seriesLoading by remember { mutableStateOf(false) }
     var playQueue by remember { mutableStateOf<List<Ch>?>(null) }
     var showCats by remember { mutableStateOf(false) }
     var showCatSettings by remember { mutableStateOf(false) }
@@ -647,7 +713,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     fun srcOf(ch: Ch): Cfg = sources.getOrElse(ch.srcIdx) { sources.first() }
 
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
-        episodes = null; selCat = ""; search = ""
+        seriesData = null; selCat = ""; search = ""
         val cached = memCache[sec]
         if (cached != null && !forceRefresh) { items = cached; loading = false; return }
         loading = true
@@ -679,10 +745,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     fun onItem(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null) {
         when {
             ch.seriesId != null -> {
-                epTitle = ch.name
+                seriesLoading = true
                 scope.launch {
-                    try { val eps = withContext(Dispatchers.IO) { Api.loadEpisodes(srcOf(ch), ch.seriesId) }; episodes = eps }
-                    catch (_: Exception) { episodes = emptyList() }
+                    try { seriesData = withContext(Dispatchers.IO) { Api.seriesInfo(srcOf(ch), ch.seriesId, ch.name, ch.rating) } }
+                    catch (_: Exception) { seriesData = SeriesData(ch.name, "", ch.rating, "", ch.logo, "", "", emptyList(), emptyMap()) }
+                    seriesLoading = false
                 }
             }
             section == "vod" -> { vodInfo = ch; vodGroup = qualities }
@@ -720,6 +787,14 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), onPlay = { val c = vodInfo!!; vodInfo = null; openPlayer(c, null, g) }, onBack = { vodInfo = null })
         return
     }
+    if (seriesData != null) {
+        SeriesScreen(seriesData!!, onPlay = { ep, eps -> openPlayer(ep, eps) }, onBack = { seriesData = null })
+        return
+    }
+    if (seriesLoading) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF0D1117)), Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
 
     Column(Modifier.fillMaxSize().background(Color(0xFF0D1117))) {
         Row(Modifier.fillMaxWidth().background(Color(0xFF161B22)).padding(8.dp),
@@ -738,16 +813,6 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
         if (section != "foot") OutlinedTextField(search, { search = it }, label = { Text("Rechercher…") },
             singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
-
-        val detail = episodes
-        if (detail != null) {
-            Row(Modifier.fillMaxWidth().clickable { episodes = null }.padding(12.dp)) {
-                Text("← Retour · $epTitle", color = Color(0xFF3B82F6))
-            }
-            val detFiltered = detail.filter { it.name.contains(search, true) }
-            ChannelList(detFiltered.map { listOf(it) }, false, emptySet(), {}, 0) { g -> openPlayer(g[0], detFiltered) }
-            return@Column
-        }
 
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
 
@@ -1068,6 +1133,87 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
 fun fmtMatch(ts: Long): String {
     if (ts <= 0) return "Date à confirmer"
     return java.text.SimpleDateFormat("EEE d MMM · HH:mm", java.util.Locale.FRENCH).format(java.util.Date(ts))
+}
+
+fun fmtDate(d: String): String = try {
+    val p = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(d)
+    java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.FRENCH).format(p!!)
+} catch (_: Exception) { d }
+
+@Composable
+fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () -> Unit) {
+    var season by remember(data.name) { mutableStateOf(data.seasons.firstOrNull() ?: "") }
+    var tv by remember(data.name) { mutableStateOf<Tv.Info?>(null) }
+    LaunchedEffect(data.name) { tv = try { withContext(Dispatchers.IO) { Tv.lookup(data.name) } } catch (_: Exception) { null } }
+    val eps = data.episodesBySeason[season] ?: emptyList()
+    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117))) {
+        Row(Modifier.fillMaxWidth().background(Color(0xFF161B22)).clickable { onBack() }.padding(12.dp)) {
+            Text("← Retour", color = Color(0xFF3B82F6), fontSize = 14.sp)
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(12.dp)) {
+                    AsyncImage(
+                        model = data.cover.ifEmpty { null }, contentDescription = data.name, contentScale = ContentScale.Crop,
+                        modifier = Modifier.width(112.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430))
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(data.name, color = Color.White, fontSize = 17.sp, maxLines = 3)
+                        Spacer(Modifier.height(6.dp))
+                        ratingNum(data.rating)?.let { Text("⭐ ${"%.1f".format(it)}", color = Color(0xFFF5C518), fontSize = 13.sp) }
+                        if (data.genre.isNotBlank()) Text(data.genre, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1)
+                        if (data.releaseDate.length >= 4) Text(data.releaseDate.take(4), color = Color(0xFF8B98A9), fontSize = 12.sp)
+                        Spacer(Modifier.height(8.dp))
+                        tv?.let { t ->
+                            val (label, col) = when (t.status) {
+                                "Running", "To Be Determined", "In Development" -> "🟢 En cours" to Color(0xFF22C55E)
+                                "Ended" -> "⚪ Terminée" to Color(0xFF8B98A9)
+                                else -> (if (t.status.isNotBlank()) t.status else "") to Color(0xFF8B98A9)
+                            }
+                            if (label.isNotBlank())
+                                Box(Modifier.clip(RoundedCornerShape(8.dp)).background(col.copy(alpha = 0.18f)).padding(horizontal = 8.dp, vertical = 3.dp)) {
+                                    Text(label, color = col, fontSize = 12.sp)
+                                }
+                            if (t.nextDate.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("Prochain épisode : ${fmtDate(t.nextDate)}", color = Color(0xFF3B82F6), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+                if (data.plot.isNotBlank())
+                    Text(data.plot, color = Color(0xFFCAD4E0), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                if (data.seasons.size > 1)
+                    LazyRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                        items(data.seasons) { se ->
+                            val sel = se == season
+                            Text(
+                                "Saison $se", color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp,
+                                modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(18.dp))
+                                    .background(if (sel) Color(0xFF3B82F6) else Color(0xFF1C2430))
+                                    .clickable { season = se }.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                else Spacer(Modifier.height(6.dp))
+            }
+            items(eps) { ep ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onPlay(ep, eps) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.width(98.dp).height(55.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430)), contentAlignment = Alignment.Center) {
+                        if (ep.logo.isNotEmpty()) AsyncImage(model = ep.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        else Text("▶", color = Color(0xFF3B82F6), fontSize = 18.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(ep.name, color = Color.White, fontSize = 13.sp, maxLines = 2, modifier = Modifier.weight(1f))
+                }
+            }
+            if (eps.isEmpty()) item { Text("Aucun épisode disponible.", color = Color(0xFF8B98A9), modifier = Modifier.padding(16.dp)) }
+        }
+    }
 }
 
 @Composable
@@ -1411,14 +1557,18 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) { Text(hud, color = Color.White, fontSize = 18.sp) }
         }
-        // EPG (programme en cours / suivant) + nom de la chaîne pour le Live
-        Box(
+        // EPG (programme en cours / suivant) + nom de la chaîne + playlist (éphémère)
+        if (nameFlash || epg?.first != null) Box(
             Modifier.align(Alignment.BottomStart).padding(16.dp)
                 .background(Color(0x99000000), RoundedCornerShape(8.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Column {
-                if (nameFlash) Text(curCh.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
+                if (nameFlash) {
+                    Text(curCh.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
+                    if (curCh.sourceName.isNotBlank())
+                        Text("Playlist : ${curCh.sourceName}", color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1)
+                }
                 epg?.let { (now, next) ->
                     if (now != null) {
                         Text("En cours : $now", color = Color(0xFFDDDDDD), fontSize = 13.sp, maxLines = 1)

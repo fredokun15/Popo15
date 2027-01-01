@@ -35,6 +35,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -607,9 +608,16 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     }
 
     if (playing != null) {
+        val liveCatsForPlayer = remember(items, hiddenCats, section) {
+            if (section != "live") null
+            else items.filter { it.group.isNotEmpty() && it.group !in hiddenCats }
+                .groupBy { it.group }
+                .map { (cat, chs) -> cat to chs.groupBy { normKey(it.name) }.map { it.value[0] } }
+                .sortedBy { it.first.lowercase() }
+        }
         PlayerScreen(
             playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!),
-            playlist = playQueue, qualities = qualityList, favUrls = favCh,
+            playlist = playQueue, qualities = qualityList, liveCats = liveCatsForPlayer, favUrls = favCh,
             onFav = { c -> if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) } }
         ) { playing = null }
         return
@@ -739,6 +747,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             TextButton(onClick = { hiddenCats = allCats.toSet(); saveHidden(ctx, section, hiddenCats); selCat = "" }) { Text("Tout masquer") }
                             TextButton(onClick = { hiddenCats = emptySet(); saveHidden(ctx, section, hiddenCats) }) { Text("Tout afficher") }
                         }
+                        Button(
+                            onClick = { hiddenCats = allCats.filter { !isFranco(it) }.toSet(); saveHidden(ctx, section, hiddenCats); selCat = "" },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        ) { Text("🇫🇷 Garder seulement les francophones", fontSize = 13.sp) }
                         LazyColumn(Modifier.heightIn(max = 360.dp)) {
                             items(allCats) { g ->
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -859,7 +872,7 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
 }
 
 @Composable
-fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, favUrls: Set<String> = emptySet(), onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
+fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
     var uiVisible by remember { mutableStateOf(true) }
@@ -867,6 +880,9 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var tracksVer by remember { mutableIntStateOf(0) }
     var showChanList by remember { mutableStateOf(false) }
     var chanSel by remember { mutableIntStateOf(0) }
+    var curList by remember { mutableStateOf(playlist) }
+    var curCatName by remember { mutableStateOf(ch.group) }
+    var showCatPick by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(0L) }
@@ -908,7 +924,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         }
     }
     fun zap(delta: Int) {
-        val list = playlist ?: return
+        val list = curList ?: return
         val idx = list.indexOfFirst { it.url == curCh.url }
         if (idx < 0) return
         val ni = idx + delta
@@ -1027,10 +1043,10 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) false
                 else when {
-                    showChanList && playlist != null -> when (e.key) {
+                    showChanList && curList != null -> when (e.key) {
                         Key.DirectionUp -> { chanSel = (chanSel - 1).coerceAtLeast(0); true }
-                        Key.DirectionDown -> { chanSel = (chanSel + 1).coerceAtMost(playlist.size - 1); true }
-                        Key.DirectionCenter, Key.Enter -> { playlist.getOrNull(chanSel)?.let { playCh(it) }; true }
+                        Key.DirectionDown -> { chanSel = (chanSel + 1).coerceAtMost(curList!!.size - 1); true }
+                        Key.DirectionCenter, Key.Enter -> { curList!!.getOrNull(chanSel)?.let { playCh(it) }; true }
                         Key.DirectionLeft, Key.Back -> { showChanList = false; true }
                         else -> false
                     }
@@ -1040,9 +1056,11 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     }
                     else -> when (e.key) {
                         Key.DirectionLeft -> {
-                            if (playlist != null && playlist.size > 1) {
-                                chanSel = playlist.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0)
-                                showChanList = true
+                            curList?.let { l ->
+                                if (l.size > 1) {
+                                    chanSel = l.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0)
+                                    showChanList = true
+                                }
                             }
                             true
                         }
@@ -1098,17 +1116,11 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         // Contrôle central lecture/pause + saut (overlay perso)
         if (uiVisible && !showChanList) {
             Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0L)) }) {
-                    Text("⏪", color = Color.White, fontSize = 30.sp)
-                }
-                Spacer(Modifier.width(24.dp))
-                TextButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
-                    Text(if (isPlaying) "⏸" else "▶", color = Color.White, fontSize = 44.sp)
-                }
-                Spacer(Modifier.width(24.dp))
-                TextButton(onClick = { player.seekTo(player.currentPosition + 10000) }) {
-                    Text("⏩", color = Color.White, fontSize = 30.sp)
-                }
+                CircleBtn("⏪", 54) { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0L)) }
+                Spacer(Modifier.width(28.dp))
+                CircleBtn(if (isPlaying) "⏸" else "▶", 74) { if (player.isPlaying) player.pause() else player.play() }
+                Spacer(Modifier.width(28.dp))
+                CircleBtn("⏩", 54) { player.seekTo(player.currentPosition + 10000) }
             }
         }
         TextButton(
@@ -1140,37 +1152,67 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             }
         }
         // Liste des chaînes façon box TV (flèche gauche) : défile pendant que la lecture continue
-        if (showChanList && playlist != null) {
+        if (showChanList && curList != null) {
+            val list = curList!!
             Column(
-                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(300.dp)
-                    .background(Color(0xF2121722)).padding(top = 10.dp, bottom = 10.dp)
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(320.dp)
+                    .background(Color(0xF20D1117))
             ) {
-                Text(
-                    curCh.group.ifEmpty { "Chaînes" }, color = Color(0xFF8B98A9), fontSize = 12.sp,
-                    maxLines = 1, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-                val listState = rememberLazyListState()
-                LaunchedEffect(chanSel) { if (chanSel in playlist.indices) listState.animateScrollToItem(chanSel) }
-                LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
-                    itemsIndexed(playlist) { i, c ->
-                        val isCur = c.url == curCh.url
-                        val isSel = i == chanSel
-                        Row(
-                            Modifier.fillMaxWidth().clickable { chanSel = i; playCh(c) }
-                                .background(if (isSel) Color(0x333B82F6) else Color.Transparent)
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("${i + 1}", color = Color(0xFF66738A), fontSize = 11.sp, modifier = Modifier.width(30.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(c.name, color = if (isCur) Color(0xFF3B82F6) else Color.White, fontSize = 13.sp, maxLines = 1)
-                                if (c.epgId.isNotEmpty()) {
-                                    val now = remember(c.epgId, c.srcIdx) { EpgStore.nowNext(c.srcIdx, c.epgId).first }
-                                    if (!now.isNullOrBlank())
-                                        Text(now, color = Color(0xFF8B98A9), fontSize = 10.sp, maxLines = 1)
+                // En-tête catégorie (cliquable pour changer de catégorie)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable(enabled = liveCats != null) { showCatPick = !showCatPick }
+                        .background(Color(0xFF161B22)).padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("CATÉGORIE", color = Color(0xFF66738A), fontSize = 9.sp)
+                        Text(curCatName.ifEmpty { "Chaînes" }, color = Color.White, fontSize = 14.sp, maxLines = 1)
+                    }
+                    if (liveCats != null) Text(if (showCatPick) "▲" else "▼", color = Color(0xFF3B82F6), fontSize = 12.sp)
+                }
+                if (showCatPick && liveCats != null) {
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(liveCats) { (cat, reps) ->
+                            Text(
+                                cat, color = if (cat == curCatName) Color(0xFF3B82F6) else Color.White, fontSize = 13.sp, maxLines = 1,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { curCatName = cat; curList = reps; chanSel = 0; showCatPick = false }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
+                } else {
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(chanSel, list) { if (chanSel in list.indices) listState.animateScrollToItem(chanSel) }
+                    LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+                        itemsIndexed(list) { i, c ->
+                            val isCur = c.url == curCh.url
+                            val isSel = i == chanSel
+                            Row(
+                                Modifier.fillMaxWidth().clickable { chanSel = i; playCh(c) }
+                                    .background(if (isSel) Color(0x333B82F6) else Color.Transparent)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier.size(38.dp).clip(RoundedCornerShape(7.dp)).background(Color(0xFF1C2430)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (c.logo.isNotEmpty()) AsyncImage(model = c.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                                    else Text("${i + 1}", color = Color(0xFF66738A), fontSize = 11.sp)
                                 }
+                                Spacer(Modifier.width(9.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(c.name, color = if (isCur) Color(0xFF3B82F6) else Color.White, fontSize = 13.sp, maxLines = 1)
+                                    if (c.epgId.isNotEmpty()) {
+                                        val now = remember(c.epgId, c.srcIdx) { EpgStore.nowNext(c.srcIdx, c.epgId).first }
+                                        if (!now.isNullOrBlank())
+                                            Text(now, color = Color(0xFF8B98A9), fontSize = 10.sp, maxLines = 1)
+                                    }
+                                }
+                                if (isCur) Text("▶", color = Color(0xFF3B82F6), fontSize = 11.sp)
                             }
-                            if (isCur) Text("▶", color = Color(0xFF3B82F6), fontSize = 11.sp)
                         }
                     }
                 }
@@ -1212,10 +1254,12 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                         .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (playlist != null && playlist.size > 1) {
-                        PlayerBarBtn("☰ Chaînes") { chanSel = playlist.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0); showChanList = true; uiVisible = false }
-                        PlayerBarBtn("⏮") { zap(-1) }
-                        PlayerBarBtn("⏭") { zap(1) }
+                    curList?.let { l ->
+                        if (l.size > 1) {
+                            PlayerBarBtn("☰ Chaînes") { chanSel = l.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0); showChanList = true; uiVisible = false }
+                            PlayerBarBtn("⏮") { zap(-1) }
+                            PlayerBarBtn("⏭") { zap(1) }
+                        }
                     }
                     PlayerBarBtn("⛶ ${resizeLabels[resize]}") { resize = (resize + 1) % resizeModes.size }
                     if (qualities != null && qualities.size > 1)
@@ -1240,11 +1284,30 @@ fun fmtT(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, se) else "%d:%02d".format(m, se)
 }
 
+fun isFranco(name: String): Boolean {
+    val n = name.uppercase().replace('É', 'E').replace('È', 'E').replace('Ç', 'C').replace('À', 'A')
+    val words = listOf("FRANCE", "FRANCAIS", "FRENCH", "BELGIQUE", "BELGE", "SUISSE", "QUEBEC")
+    if (words.any { n.contains(it) }) return true
+    return Regex("(^|[^A-Z])(FR|VF|VFF|VFQ|QC)([^A-Z]|$)").containsMatchIn(n)
+}
+
 @Composable
 fun PlayerBarBtn(label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.padding(horizontal = 2.dp)) {
-        Text(label, color = Color.White, fontSize = 13.sp, maxLines = 1)
+    Surface(
+        onClick = onClick, color = Color(0x22FFFFFF), shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.padding(horizontal = 4.dp)
+    ) {
+        Text(label, color = Color.White, fontSize = 13.sp, maxLines = 1,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
     }
+}
+
+@Composable
+fun CircleBtn(label: String, sizeDp: Int, onClick: () -> Unit) {
+    Box(
+        Modifier.size(sizeDp.dp).clip(CircleShape).background(Color(0x66000000)).clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) { Text(label, color = Color.White, fontSize = (sizeDp / 2).sp) }
 }
 
 @Composable

@@ -912,13 +912,13 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         }
                         val catReps = remember(visibleCats, items, hiddenCats) {
                             val byCat = items.filter { it.group.isNotEmpty() && it.group !in hiddenCats }.groupBy { it.group }
-                            visibleCats.mapNotNull { c -> byCat[c]?.let { chs -> c to chs.groupBy { normKey(it.name) }.map { it.value[0] } } }
+                            visibleCats.mapNotNull { c -> byCat[c]?.let { chs -> c to chs.groupBy { normKey(it.name) }.values.toList() } }
                         }
                         LazyColumn(Modifier.fillMaxSize()) {
                             item { Rail("▶ Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
                             item { Rail("✨ Pour vous", recoGroups, null) { g -> onItem(g[0], recoGroups.map { it[0] }, g) } }
                             items(catReps) { (cat, creps) ->
-                                Rail(cat, creps.take(20), onTitle = { selCat = cat }) { g -> onItem(g[0], creps, g) }
+                                Rail(cat, creps.take(20), onTitle = { selCat = cat }) { g -> onItem(g[0], creps.map { it[0] }, g) }
                             }
                         }
                     }

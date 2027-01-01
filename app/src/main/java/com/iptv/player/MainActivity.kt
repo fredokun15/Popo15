@@ -34,8 +34,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
@@ -1030,6 +1034,20 @@ fun ratingNum(r: String): Double? {
 }
 
 @Composable
+fun RatingRing(rating: String, modifier: Modifier = Modifier) {
+    val v = ratingNum(rating) ?: return
+    val pct = (v / 10f).coerceIn(0f, 1f)
+    val col = when { v >= 7f -> Color(0xFF21D07A); v >= 5f -> Color(0xFFD2D531); else -> Color(0xFFDB2360) }
+    Box(modifier.size(34.dp).clip(CircleShape).background(Color(0xE6081C22)), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(28.dp)) {
+            drawArc(Color(0x33FFFFFF), -90f, 360f, false, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+            drawArc(col, -90f, 360f * pct, false, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+        }
+        Text("${(pct * 100).toInt()}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 fun RatingBadge(rating: String, modifier: Modifier = Modifier) {
     val v = ratingNum(rating) ?: return
     Box(
@@ -1097,30 +1115,34 @@ fun ChannelList(
     LazyColumn(Modifier.fillMaxSize()) {
         items(groups.take(3000)) { g ->
             val ch = g[0]
-            Row(Modifier.fillMaxWidth().tvFocus(RoundedCornerShape(6.dp)).clickable { onClick(g) }.padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(42.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430)),
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp)).tvFocus(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF161B22)).clickable { onClick(g) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D1117)),
                     contentAlignment = Alignment.Center) {
-                    if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(3.dp))
                     else Text("TV", color = Color(0xFF8B98A9), fontSize = 11.sp)
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
                     if (liveEpg && ch.epgId.isNotEmpty()) {
                         val now = remember(epgReady, ch.epgId, ch.srcIdx) { EpgStore.nowNext(ch.srcIdx, ch.epgId).first }
-                        if (!now.isNullOrBlank()) Text("En cours : $now", color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1)
+                        if (!now.isNullOrBlank()) Text(now, color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1)
                     }
                 }
                 if (g.size > 1) QualityBadge(g.size)
                 if (ch.url != null) {
-                    Text(if (ch.url in favUrls) "★" else "☆",
-                        color = if (ch.url in favUrls) Color(0xFFF5A623) else Color(0xFF44506A),
-                        fontSize = 18.sp, modifier = Modifier.clickable { onFav(ch) }.padding(start = 6.dp))
+                    Text(if (ch.url in favUrls) "♥" else "♡",
+                        color = if (ch.url in favUrls) Color(0xFFE53964) else Color(0xFF66738A),
+                        fontSize = 18.sp, modifier = Modifier.tvFocus(CircleShape).clickable { onFav(ch) }.padding(start = 8.dp, end = 4.dp))
                 }
                 if (ch.seriesId != null) Text("›", color = Color.Gray, fontSize = 18.sp)
             }
-            Divider(color = Color(0x11FFFFFF))
         }
     }
 }
@@ -1155,7 +1177,7 @@ fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: 
                     if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     else Text("▶", color = Color(0xFF3B82F6), fontSize = 18.sp)
                     if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { QualityBadge(g.size) }
-                    RatingBadge(ch.rating, Modifier.align(Alignment.BottomStart).padding(4.dp))
+                    RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
                 }
                 Text(ch.name, color = Color(0xFFE6EDF3), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
             }
@@ -1213,7 +1235,7 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
                             .clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430))
                     )
                     if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { QualityBadge(g.size) }
-                    RatingBadge(ch.rating, Modifier.align(Alignment.BottomStart).padding(4.dp))
+                    RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
                 }
                 Text(
                     ch.name, color = Color.White, fontSize = 12.sp, maxLines = 2,

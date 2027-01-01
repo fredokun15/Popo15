@@ -72,7 +72,8 @@ data class Ch(
     val seriesId: String? = null,
     val streamId: String? = null,  // id Xtream (pour fiche VOD / EPG Live)
     val srcIdx: Int = 0,           // index de la source (playlist) d'origine
-    val sourceName: String = ""    // nom de la source, pour le choix de qualité
+    val sourceName: String = "",   // nom de la source, pour le choix de qualité
+    val epgId: String = ""         // epg_channel_id (guide XMLTV)
 )
 
 // Clé de regroupement : même contenu malgré les variantes de qualité / source
@@ -196,7 +197,8 @@ object Api {
             val o = arr.getJSONObject(i); val id = o.optString("stream_id")
             list.add(Ch(o.optString("name"), o.optString("stream_icon"),
                 cm[o.optString("category_id")] ?: "Autres",
-                "${cfg.host}/live/${enc(cfg.user)}/${enc(cfg.pass)}/$id.${cfg.ext}", streamId = id))
+                "${cfg.host}/live/${enc(cfg.user)}/${enc(cfg.pass)}/$id.${cfg.ext}", streamId = id,
+                epgId = o.optString("epg_channel_id")))
         }
         return cats(cm) to list
     }
@@ -278,6 +280,105 @@ object Api {
             }
             dec(0) to dec(1)
         } catch (e: Exception) { null to null }
+    }
+}
+
+/* ---------------- Guide EPG complet (XMLTV, en cache) ---------------- */
+object EpgStore {
+    data class Prog(val start: Long, val stop: Long, val title: String)
+    private val loaded = HashMap<Int, Map<String, List<Prog>>>()
+    private val busy = HashSet<Int>()
+
+    fun isLoaded(src: Int) = loaded.containsKey(src)
+
+    fun nowNext(src: Int, epgId: String): Pair<String?, String?> {
+        if (epgId.isBlank()) return null to null
+        val list = loaded[src]?.get(epgId) ?: return null to null
+        val now = System.currentTimeMillis()
+        var cur: Prog? = null
+        var nxt: Prog? = null
+        for (p in list) {
+            if (p.start <= now && now < p.stop) cur = p
+            else if (p.start >= now && (nxt == null || p.start < nxt.start)) nxt = p
+        }
+        return cur?.title to nxt?.title
+    }
+
+    suspend fun ensure(ctx: Context, cfg: Cfg, src: Int, force: Boolean) {
+        if (!force && loaded.containsKey(src)) return
+        synchronized(busy) { if (src in busy) return; busy.add(src) }
+        try {
+            val f = File(ctx.cacheDir, "epg_" + (cfg.host + "|" + cfg.user).hashCode() + ".xml")
+            val stale = force || !f.exists() || System.currentTimeMillis() - f.lastModified() > 24L * 3600 * 1000
+            if (stale) {
+                try {
+                    val u = cfg.host + "/xmltv.php?username=" + URLEncoder.encode(cfg.user, "UTF-8") +
+                        "&password=" + URLEncoder.encode(cfg.pass, "UTF-8")
+                    val c = URL(u).openConnection() as HttpURLConnection
+                    c.connectTimeout = 15000; c.readTimeout = 60000
+                    c.inputStream.use { input -> f.outputStream().use { out -> input.copyTo(out) } }
+                } catch (_: Exception) {}
+            }
+            if (f.exists()) loaded[src] = parse(f)
+        } catch (_: Exception) {
+        } finally {
+            synchronized(busy) { busy.remove(src) }
+        }
+    }
+
+    fun clear() { loaded.clear() }
+
+    private fun parse(f: File): Map<String, List<Prog>> {
+        val map = HashMap<String, MutableList<Prog>>()
+        val now = System.currentTimeMillis()
+        val lo = now - 3L * 3600 * 1000
+        val hi = now + 30L * 3600 * 1000
+        try {
+            val p = android.util.Xml.newPullParser()
+            f.inputStream().use { ins ->
+                p.setInput(ins, null)
+                var ch: String? = null
+                var st = 0L; var sp = 0L
+                var inTitle = false
+                val title = StringBuilder()
+                var ev = p.eventType
+                while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    when (ev) {
+                        org.xmlpull.v1.XmlPullParser.START_TAG -> when (p.name) {
+                            "programme" -> {
+                                ch = p.getAttributeValue(null, "channel")
+                                st = parseTime(p.getAttributeValue(null, "start"))
+                                sp = parseTime(p.getAttributeValue(null, "stop"))
+                                title.setLength(0)
+                            }
+                            "title" -> inTitle = true
+                        }
+                        org.xmlpull.v1.XmlPullParser.TEXT -> if (inTitle) title.append(p.text)
+                        org.xmlpull.v1.XmlPullParser.END_TAG -> when (p.name) {
+                            "title" -> inTitle = false
+                            "programme" -> {
+                                val id = ch
+                                if (id != null && sp > lo && st < hi) {
+                                    map.getOrPut(id) { ArrayList() }.add(Prog(st, sp, title.toString().trim()))
+                                }
+                            }
+                        }
+                    }
+                    ev = p.next()
+                }
+            }
+        } catch (_: Exception) {}
+        return map
+    }
+
+    private fun parseTime(s: String?): Long {
+        if (s == null || s.length < 14) return 0
+        return try {
+            java.text.SimpleDateFormat("yyyyMMddHHmmss Z", java.util.Locale.US).parse(s.trim())?.time ?: 0
+        } catch (_: Exception) {
+            try { java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.US).parse(s.substring(0, 14))?.time ?: 0 }
+            catch (_: Exception) { 0 }
+        }
     }
 }
 
@@ -434,7 +535,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var vodGroup by remember { mutableStateOf<List<Ch>?>(null) }
     var showFavOnly by remember { mutableStateOf(false) }
     var recentsVer by remember { mutableIntStateOf(0) }
-    val epgCache = remember { mutableStateMapOf<String, Pair<String?, String?>>() }
+    var epgReady by remember { mutableIntStateOf(0) }
 
     fun srcOf(ch: Ch): Cfg = sources.getOrElse(ch.srcIdx) { sources.first() }
 
@@ -482,6 +583,15 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
     }
     LaunchedEffect(section) { loadSection(section) }
+    LaunchedEffect(items, section) {
+        if (section == "live" && items.isNotEmpty()) {
+            val srcs = items.map { it.srcIdx }.distinct()
+            withContext(Dispatchers.IO) {
+                srcs.forEach { i -> try { EpgStore.ensure(ctx, sources.getOrElse(i) { sources.first() }, i, false) } catch (_: Exception) {} }
+            }
+            epgReady++
+        }
+    }
 
     if (playing != null) {
         PlayerScreen(playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!), playlist = playQueue, qualities = qualityList) { playing = null }
@@ -515,7 +625,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 Text("← Retour · $epTitle", color = Color(0xFF3B82F6))
             }
             val detFiltered = detail.filter { it.name.contains(search, true) }
-            ChannelList(detFiltered.map { listOf(it) }, false, { srcOf(it) }, emptySet(), {}, epgCache) { g -> openPlayer(g[0], detFiltered) }
+            ChannelList(detFiltered.map { listOf(it) }, false, emptySet(), {}, 0) { g -> openPlayer(g[0], detFiltered) }
             return@Column
         }
 
@@ -562,7 +672,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) }
             }
             if (section == "vod" || section == "series") ChannelGrid(groups, onGroup)
-            else ChannelList(groups, true, { srcOf(it) }, favCh, onFavCh, epgCache, onGroup)
+            else ChannelList(groups, true, favCh, onFavCh, epgReady, onGroup)
 
             if (showCats) {
                 Box(Modifier.fillMaxSize().clickable { showCats = false }.background(Color(0x99000000)))
@@ -656,10 +766,9 @@ fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, on
 fun ChannelList(
     groups: List<List<Ch>>,
     liveEpg: Boolean,
-    cfgOf: (Ch) -> Cfg,
     favUrls: Set<String>,
     onFav: (Ch) -> Unit,
-    epgCache: androidx.compose.runtime.snapshots.SnapshotStateMap<String, Pair<String?, String?>>,
+    epgReady: Int,
     onClick: (List<Ch>) -> Unit
 ) {
     if (groups.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Rien ici.", color = Color.Gray) }; return }
@@ -676,14 +785,8 @@ fun ChannelList(
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
-                    val sid = ch.streamId
-                    if (liveEpg && sid != null) {
-                        LaunchedEffect(sid) {
-                            if (sid !in epgCache) {
-                                epgCache[sid] = try { withContext(Dispatchers.IO) { Api.shortEpg(cfgOf(ch), sid) } } catch (_: Exception) { null to null }
-                            }
-                        }
-                        val now = epgCache[sid]?.first
+                    if (liveEpg && ch.epgId.isNotEmpty()) {
+                        val now = remember(epgReady, ch.epgId, ch.srcIdx) { EpgStore.nowNext(ch.srcIdx, ch.epgId).first }
                         if (!now.isNullOrBlank()) Text("En cours : $now", color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1)
                     }
                 }
@@ -787,11 +890,11 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         if (ni in list.indices) playCh(list[ni])
     }
 
-    // EPG qui suit la chaîne courante
-    val curStreamId = curCh.streamId
-    LaunchedEffect(curStreamId, resumable) {
-        epg = if (!resumable && curStreamId != null) {
-            try { withContext(Dispatchers.IO) { Api.shortEpg(cfg, curStreamId) } } catch (_: Exception) { null }
+    // EPG qui suit la chaîne courante (depuis le guide en cache)
+    LaunchedEffect(curCh.epgId, resumable) {
+        epg = if (!resumable && curCh.epgId.isNotEmpty()) {
+            withContext(Dispatchers.IO) { try { EpgStore.ensure(ctx, cfg, curCh.srcIdx, false) } catch (_: Exception) {} }
+            EpgStore.nowNext(curCh.srcIdx, curCh.epgId)
         } else null
     }
     // Affiche puis masque le nom de la chaîne à chaque changement

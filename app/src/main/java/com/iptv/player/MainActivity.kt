@@ -435,8 +435,8 @@ object Stalker {
         return out
     }
 
-    // Films (VOD) du portail Stalker
-    fun loadVod(cfg: Cfg): Pair<List<Cat>, List<Ch>> {
+    // Films (VOD) du portail Stalker — onProgress reçoit la liste au fur et à mesure
+    fun loadVod(cfg: Cfg, onProgress: (List<Ch>) -> Unit = {}): Pair<List<Cat>, List<Ch>> {
         val t = auth(cfg)
         val gm = HashMap<String, String>()
         try {
@@ -468,6 +468,7 @@ object Stalker {
                 val data = js.optJSONArray("data") ?: break
                 if (data.length() == 0) break
                 for (i in 0 until data.length()) addFrom(data.getJSONObject(i))
+                onProgress(list.toList())
                 if (list.size >= total || data.length() < per) break
                 p++
             }
@@ -490,7 +491,7 @@ object Stalker {
     }
 
     // Séries du portail Stalker (liste des émissions ; épisodes via seriesInfo)
-    fun loadSeries(cfg: Cfg): Pair<List<Cat>, List<Ch>> {
+    fun loadSeries(cfg: Cfg, onProgress: (List<Ch>) -> Unit = {}): Pair<List<Cat>, List<Ch>> {
         val t = auth(cfg)
         val gm = genres(t, cfg, "series")
         val list = ArrayList<Ch>()
@@ -514,6 +515,7 @@ object Stalker {
                 val data = js.optJSONArray("data") ?: break
                 if (data.length() == 0) break
                 for (i in 0 until data.length()) addShow(data.getJSONObject(i))
+                onProgress(list.toList())
                 if (list.size >= total || data.length() < per) break
                 p++
             }
@@ -1060,26 +1062,30 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             fun rebuild(): List<Ch> { val acc = ArrayList<Ch>(); results.forEach { it?.let { l -> acc.addAll(l) } }; return acc }
             val jobs = sources.mapIndexed { idx, src ->
                 launch {
-                    val its = withContext(Dispatchers.IO) {
+                    val sname = src.name.ifEmpty { "Source ${idx + 1}" }
+                    fun publish(raw: List<Ch>) {
+                        if (gen != loadGen) return
+                        results[idx] = raw.map { it.copy(srcIdx = idx, sourceName = sname) }
+                        items = rebuild()
+                        if (!shown) { loading = false; shown = true }
+                    }
+                    // flux incrémental (Stalker, lent) : afficher au fur et à mesure
+                    val onProg: (List<Ch>) -> Unit = { raw -> scope.launch(Dispatchers.Main) { publish(raw) } }
+                    val finalList = withContext(Dispatchers.IO) {
                         try {
-                            val (_, list) = when {
+                            when {
                                 src.kind == "stalker" -> when (sec) {
-                                    "vod" -> Stalker.loadVod(src)
-                                    "series" -> Stalker.loadSeries(src)
-                                    else -> Stalker.loadLive(src)
+                                    "vod" -> Stalker.loadVod(src, onProg).second
+                                    "series" -> Stalker.loadSeries(src, onProg).second
+                                    else -> Stalker.loadLive(src).second
                                 }
-                                sec == "vod" -> Api.loadVod(ctx, src, forceRefresh)
-                                sec == "series" -> Api.loadSeries(ctx, src, forceRefresh)
-                                else -> Api.loadLive(ctx, src, forceRefresh)
+                                sec == "vod" -> Api.loadVod(ctx, src, forceRefresh).second
+                                sec == "series" -> Api.loadSeries(ctx, src, forceRefresh).second
+                                else -> Api.loadLive(ctx, src, forceRefresh).second
                             }
-                            val sname = src.name.ifEmpty { "Source ${idx + 1}" }
-                            list.map { it.copy(srcIdx = idx, sourceName = sname) }
                         } catch (_: Exception) { emptyList() }
                     }
-                    if (gen != loadGen) return@launch
-                    results[idx] = its
-                    items = rebuild()
-                    if (!shown) { loading = false; shown = true }
+                    publish(finalList)
                 }
             }
             jobs.forEach { it.join() }

@@ -1036,8 +1036,8 @@ fun ratingNum(r: String): Double? {
 @Composable
 fun RatingRing(rating: String, modifier: Modifier = Modifier) {
     val v = ratingNum(rating) ?: return
-    val pct = (v / 10f).coerceIn(0f, 1f)
-    val col = when { v >= 7f -> Color(0xFF21D07A); v >= 5f -> Color(0xFFD2D531); else -> Color(0xFFDB2360) }
+    val pct = (v / 10.0).coerceIn(0.0, 1.0).toFloat()
+    val col = when { v >= 7.0 -> Color(0xFF21D07A); v >= 5.0 -> Color(0xFFD2D531); else -> Color(0xFFDB2360) }
     Box(modifier.size(34.dp).clip(CircleShape).background(Color(0xE6081C22)), contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(28.dp)) {
             drawArc(Color(0x33FFFFFF), -90f, 360f, false, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))

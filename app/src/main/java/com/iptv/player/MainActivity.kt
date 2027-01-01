@@ -420,17 +420,61 @@ object Stalker {
         }
         return emptyList<Cat>() to list
     }
-    fun createLink(cfg: Cfg, cmd: String): String {
+    fun createLink(cfg: Cfg, cmd: String, type: String = "itv"): String {
         if (cmd.isBlank()) return ""
         fun ask(t: Tok): String {
-            val r = req(t.ep, cfg, t.token, "type=itv&action=create_link&cmd=" + URLEncoder.encode(cmd, "UTF-8") + "&JsHttpRequest=1-xml")
+            val r = req(t.ep, cfg, t.token, "type=$type&action=create_link&cmd=" + URLEncoder.encode(cmd, "UTF-8") + "&JsHttpRequest=1-xml")
             return org.json.JSONObject(r).optJSONObject("js")?.optString("cmd", "") ?: ""
         }
         var out = try { ask(auth(cfg)) } catch (_: Exception) { "" }
         if (out.isBlank()) out = try { ask(auth(cfg, force = true)) } catch (_: Exception) { "" }
         // souvent préfixé par "ffmpeg " / "auto " + parfois un id en tête
         out = out.removePrefix("ffmpeg ").removePrefix("auto ").trim()
+        // certains renvoient "<id> http://..." : on garde le segment http
+        if (out.contains(" ")) out.split(" ").lastOrNull { it.startsWith("http") }?.let { out = it }
         return out
+    }
+
+    // Films (VOD) du portail Stalker
+    fun loadVod(cfg: Cfg): Pair<List<Cat>, List<Ch>> {
+        val t = auth(cfg)
+        val gm = HashMap<String, String>()
+        try {
+            val jsG = org.json.JSONObject(req(t.ep, cfg, t.token, "type=vod&action=get_categories&JsHttpRequest=1-xml")).opt("js")
+            val ga = when (jsG) { is JSONArray -> jsG; is org.json.JSONObject -> jsG.optJSONArray("data"); else -> null }
+            if (ga != null) for (i in 0 until ga.length()) {
+                val o = ga.getJSONObject(i); gm[o.optString("id")] = o.optString("title").ifBlank { o.optString("name") }
+            }
+        } catch (_: Exception) {}
+        val list = ArrayList<Ch>()
+        fun addFrom(o: org.json.JSONObject) {
+            val id = o.optString("id"); val cmd = o.optString("cmd")
+            val genre = gm[o.optString("category_id")] ?: "Films"
+            var logo = o.optString("screenshot_uri").ifBlank { o.optString("cover").ifBlank { o.optString("pic") } }
+            if (logo.isNotBlank() && !logo.startsWith("http")) logo = base(cfg.host) + logo
+            val rating = o.optString("rating_imdb").ifBlank { o.optString("rating") }
+            list.add(Ch(o.optString("name"), logo, genre, "stalkervod://${cfg.host}#$id", cmd = cmd, rating = rating))
+        }
+        // pagination globale (category=*) ; repli par catégorie si vide
+        fun page(cat: String, p: Int): org.json.JSONObject? = try {
+            org.json.JSONObject(req(t.ep, cfg, t.token, "type=vod&action=get_ordered_list&category=$cat&sortby=added&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
+        } catch (_: Exception) { null }
+        fun crawl(cat: String, maxPages: Int) {
+            var p = 1; var total = Int.MAX_VALUE; var per = 14
+            while (list.size < 6000 && p <= maxPages) {
+                val js = page(cat, p) ?: break
+                total = js.optInt("total_items", list.size)
+                per = js.optInt("max_page_items", 14).coerceAtLeast(1)
+                val data = js.optJSONArray("data") ?: break
+                if (data.length() == 0) break
+                for (i in 0 until data.length()) addFrom(data.getJSONObject(i))
+                if (list.size >= total || data.length() < per) break
+                p++
+            }
+        }
+        crawl("*", 300)
+        if (list.isEmpty() && gm.isNotEmpty()) gm.keys.forEach { crawl(it, 60) }
+        return emptyList<Cat>() to list
     }
 }
 
@@ -888,7 +932,13 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     // Résout l'URL jouable (Stalker : create_link ; Xtream : URL directe)
     fun urlFor(c: Ch): String? {
         val s = srcOf(c)
-        return if (s.kind == "stalker" && (c.url?.startsWith("stalker://") == true)) Stalker.createLink(s, c.cmd) else c.url
+        val u = c.url ?: return null
+        if (s.kind != "stalker") return u
+        return when {
+            u.startsWith("stalkervod://") -> Stalker.createLink(s, c.cmd, "vod")
+            u.startsWith("stalker://") -> Stalker.createLink(s, c.cmd, "itv")
+            else -> u
+        }
     }
 
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
@@ -902,7 +952,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 sources.forEachIndexed { idx, src ->
                     try {
                         val (_, its) = when {
-                            src.kind == "stalker" -> if (sec == "live" || sec == "foot") Stalker.loadLive(src) else (emptyList<Cat>() to emptyList<Ch>())
+                            src.kind == "stalker" -> when (sec) {
+                                "vod" -> Stalker.loadVod(src)
+                                "series" -> (emptyList<Cat>() to emptyList<Ch>())
+                                else -> Stalker.loadLive(src)
+                            }
                             sec == "vod" -> Api.loadVod(ctx, src, forceRefresh)
                             sec == "series" -> Api.loadSeries(ctx, src, forceRefresh)
                             else -> Api.loadLive(ctx, src, forceRefresh)
@@ -2106,7 +2160,7 @@ fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: () -> Unit, onBack: () -> Unit) {
     val sid = ch.streamId
     LaunchedEffect(sid) {
         loading = true
-        try { info = withContext(Dispatchers.IO) { if (sid != null) Api.vodInfo(cfg, sid) else null } }
+        try { info = withContext(Dispatchers.IO) { if (sid != null && cfg.kind != "stalker") Api.vodInfo(cfg, sid) else null } }
         catch (_: Exception) { info = null }
         finally { loading = false }
     }

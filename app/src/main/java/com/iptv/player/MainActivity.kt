@@ -883,7 +883,18 @@ object Tv {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { App() } }
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFF7C5CFF),
+                    onPrimary = Color.White,
+                    secondary = Color(0xFF7C5CFF),
+                    tertiary = Color(0xFF7C5CFF),
+                    background = Color(0xFF0B0F14),
+                    surface = Color(0xFF151A21)
+                )
+            ) { App() }
+        }
     }
 }
 
@@ -942,7 +953,7 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
     val scope = rememberCoroutineScope()
 
     Column(
-        Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding()
+        Modifier.fillMaxSize().background(Color(0xFF0B0F14)).statusBarsPadding()
             .verticalScroll(rememberScrollState()).padding(24.dp)
     ) {
         Spacer(Modifier.height(24.dp))
@@ -1016,8 +1027,8 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
 fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onRename: (Int, String) -> Unit, onBack: () -> Unit) {
     var renameIdx by remember { mutableStateOf(-1) }
     var renameText by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding().padding(16.dp)) {
-        TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF3B82F6)) }
+    Column(Modifier.fillMaxSize().background(Color(0xFF0B0F14)).statusBarsPadding().padding(16.dp)) {
+        TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF7C5CFF)) }
         Text("Mes playlists", color = Color.White, fontSize = 22.sp)
         Spacer(Modifier.height(12.dp))
         LazyColumn(Modifier.weight(1f)) {
@@ -1026,6 +1037,8 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(12.dp).clip(CircleShape).background(srcColor(idx)))
+                            Spacer(Modifier.width(8.dp))
                             Text(s.name.ifEmpty { "Source ${idx + 1}" }, color = Color.White, fontSize = 16.sp)
                             Spacer(Modifier.width(8.dp))
                             Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x1AFFFFFF)).padding(horizontal = 6.dp, vertical = 1.dp)) {
@@ -1034,7 +1047,7 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
                         }
                         Text(s.host, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1)
                     }
-                    TextButton(onClick = { renameIdx = idx; renameText = s.name }) { Text("Renommer", color = Color(0xFF3B82F6)) }
+                    TextButton(onClick = { renameIdx = idx; renameText = s.name }) { Text("Renommer", color = Color(0xFF7C5CFF)) }
                     TextButton(onClick = { onDelete(idx) }) { Text("Supprimer", color = Color(0xFFF85149)) }
                 }
                 Divider(color = Color(0x11FFFFFF))
@@ -1046,7 +1059,7 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
     if (renameIdx >= 0) {
         AlertDialog(
             onDismissRequest = { renameIdx = -1 },
-            containerColor = Color(0xFF161B22),
+            containerColor = Color(0xFF151A21),
             title = { Text("Renommer la playlist", color = Color.White) },
             text = {
                 OutlinedTextField(renameText, { renameText = it }, singleLine = true,
@@ -1258,22 +1271,27 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         return
     }
     if (seriesLoading) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF0D1117)), Alignment.Center) { CircularProgressIndicator() }
+        Box(Modifier.fillMaxSize().background(Color(0xFF0B0F14)), Alignment.Center) { CircularProgressIndicator() }
         return
     }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().background(Color(0xFF161B22)).padding(8.dp),
+    Column(Modifier.fillMaxSize().background(Color(0xFF0B0F14)).statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().background(Color(0xFF0B0F14)).padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(26.dp)).background(Color(0xFF151A21)).padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 SectionBtn("Live TV", section == "live") { section = "live" }
                 SectionBtn("Films", section == "vod") { section = "vod" }
                 SectionBtn("Séries", section == "series") { section = "series" }
                 SectionBtn("⚽ Foot", section == "foot") { section = "foot" }
             }
-            if (section != "foot") TextButton(onClick = { showSearch = !showSearch; if (!showSearch) search = "" }) { Text("🔍", fontSize = 16.sp) }
-            TextButton(onClick = { loadSection(section, forceRefresh = true) }) { Text("↻") }
-            TextButton(onClick = onManageSources) { Text("Playlists") }
+            Spacer(Modifier.width(6.dp))
+            if (section != "foot") NavIcon("🔍") { showSearch = !showSearch; if (!showSearch) search = "" }
+            NavIcon("↻") { loadSection(section, forceRefresh = true) }
+            NavIcon("≡") { onManageSources() }
         }
         if (showSearch && section != "foot") OutlinedTextField(
             search, { search = it },
@@ -1352,10 +1370,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp)) {
                         val srcChip: @Composable (String, Int) -> Unit = { label, idx ->
                             val sel = srcFilter == idx
+                            val col = if (idx < 0) Color(0xFF7C5CFF) else srcColor(idx)
                             Text(
-                                label, color = if (sel) Color.White else Color(0xFFB9C2CE), fontSize = 11.sp, maxLines = 1,
+                                label, color = if (sel) Color.White else col, fontSize = 11.sp, maxLines = 1,
                                 modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(12.dp))
-                                    .background(if (sel) Color(0xFF3B82F6) else Color(0x1AFFFFFF))
+                                    .background(if (sel) col else col.copy(alpha = 0.16f))
                                     .clickable { srcFilter = idx; selCat = "" }.padding(horizontal = 9.dp, vertical = 5.dp)
                             )
                         }
@@ -1368,9 +1387,9 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     item {
                         Text(
                             "Toutes", fontSize = 13.sp, maxLines = 1,
-                            color = if (selCat.isEmpty()) Color(0xFF3B82F6) else Color(0xFFE6EDF3),
+                            color = if (selCat.isEmpty()) Color(0xFF7C5CFF) else Color(0xFFE6EDF3),
                             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).tvFocus(RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
-                                .background(if (selCat.isEmpty()) Color(0x333B82F6) else Color.Transparent)
+                                .background(if (selCat.isEmpty()) Color(0x337C5CFF) else Color.Transparent)
                                 .clickable { selCat = "" }.padding(horizontal = 8.dp, vertical = 10.dp)
                         )
                     }
@@ -1431,7 +1450,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         if (showCatSettings) {
             AlertDialog(
                 onDismissRequest = { showCatSettings = false },
-                containerColor = Color(0xFF161B22),
+                containerColor = Color(0xFF151A21),
                 shape = RoundedCornerShape(22.dp),
                 confirmButton = { PillButton("Fermer", filled = true) { showCatSettings = false } },
                 title = { Text("Catégories visibles", color = Color.White) },
@@ -1455,7 +1474,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (visible) Color(0x223B82F6) else Color(0x0DFFFFFF))
+                                        .background(if (visible) Color(0x227C5CFF) else Color(0x0DFFFFFF))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Checkbox(
@@ -1465,7 +1484,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                                             if (visible) { ns.add(g); if (selCat == g) selCat = "" } else ns.remove(g)
                                             hiddenCats = ns; saveHidden(ctx, section, ns)
                                         },
-                                        colors = CheckboxDefaults.colors(checkedColor = Color(0xFF3B82F6), uncheckedColor = Color(0xFF66738A))
+                                        colors = CheckboxDefaults.colors(checkedColor = Color(0xFF7C5CFF), uncheckedColor = Color(0xFF66738A))
                                     )
                                     Text(
                                         catLabel(g), color = if (visible) Color.White else Color(0xFF8B98A9), fontSize = 13.sp, maxLines = 2, lineHeight = 15.sp,
@@ -1524,18 +1543,41 @@ fun Modifier.tvFocus(shape: Shape = RoundedCornerShape(10.dp), grow: Boolean = f
         .border(if (f) 3.dp else 0.dp, if (f) Color.White else Color.Transparent, shape)
 }
 
+// Palette : une teinte par playlist (source)
+val SRC_COLORS = listOf(
+    Color(0xFF7C5CFF), Color(0xFF22C3A6), Color(0xFFF5A623), Color(0xFFE5556E),
+    Color(0xFF3BA7FF), Color(0xFF8BC34A), Color(0xFFFF7043), Color(0xFFC792EA)
+)
+fun srcColor(idx: Int): Color = SRC_COLORS[((idx % SRC_COLORS.size) + SRC_COLORS.size) % SRC_COLORS.size]
+
 @Composable
 fun SectionBtn(label: String, active: Boolean, onClick: () -> Unit) {
-    Button(onClick = onClick,
-        colors = ButtonDefaults.buttonColors(containerColor = if (active) Color(0xFF3B82F6) else Color(0xFF1C2430)),
-        modifier = Modifier.padding(end = 6.dp).tvFocus(RoundedCornerShape(20.dp))) { Text(label, fontSize = 13.sp) }
+    Surface(
+        onClick = onClick, shape = RoundedCornerShape(22.dp),
+        color = if (active) Color(0xFF7C5CFF) else Color.Transparent,
+        modifier = Modifier.tvFocus(RoundedCornerShape(22.dp))
+    ) {
+        Text(
+            label, color = if (active) Color.White else Color(0xFF9AA6B5), fontSize = 13.sp, maxLines = 1,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+        )
+    }
+}
+
+@Composable
+fun NavIcon(icon: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF151A21)).tvFocus(CircleShape).clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) { Text(icon, fontSize = 15.sp, color = Color.White) }
 }
 
 @Composable
 fun PillButton(label: String, filled: Boolean = false, onClick: () -> Unit) {
     Surface(
         onClick = onClick, shape = RoundedCornerShape(22.dp),
-        color = if (filled) Color(0xFF3B82F6) else Color(0xFF1C2430)
+        color = if (filled) Color(0xFF7C5CFF) else Color(0xFF1C2430)
     ) {
         Text(
             label, color = if (filled) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp, maxLines = 1,
@@ -1550,9 +1592,9 @@ fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, on
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Color(0x333B82F6) else Color.Transparent)
+            .background(if (selected) Color(0x337C5CFF) else Color.Transparent)
     ) {
-        Text(catLabel(name), color = if (selected) Color(0xFF3B82F6) else Color(0xFFE6EDF3), maxLines = 2, fontSize = 13.sp, lineHeight = 15.sp,
+        Text(catLabel(name), color = if (selected) Color(0xFF7C5CFF) else Color(0xFFE6EDF3), maxLines = 2, fontSize = 13.sp, lineHeight = 15.sp,
             modifier = Modifier.weight(1f).tvFocus().clickable { onPick() }.padding(horizontal = 8.dp, vertical = 9.dp))
         Text(if (fav) "★" else "☆", color = if (fav) Color(0xFFF5A623) else Color(0xFF66738A),
             fontSize = 15.sp, modifier = Modifier.tvFocus(CircleShape).clickable { onFav() }.padding(8.dp))
@@ -1576,11 +1618,11 @@ fun ChannelList(
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(14.dp)).tvFocus(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF161B22)).clickable { onClick(g) }
+                    .background(Color(0xFF151A21)).clickable { onClick(g) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D1117)),
+                Box(Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B0F14)),
                     contentAlignment = Alignment.Center) {
                     if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(3.dp))
                     else Text("TV", color = Color(0xFF8B98A9), fontSize = 11.sp)
@@ -1590,11 +1632,12 @@ fun ChannelList(
                     Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (multiSource) {
-                            g.map { it.sourceName }.filter { it.isNotBlank() }.distinct().take(2).forEach { sn ->
+                            g.distinctBy { it.srcIdx }.filter { it.sourceName.isNotBlank() }.take(2).forEach { v ->
+                                val col = srcColor(v.srcIdx)
                                 Box(
                                     Modifier.padding(end = 5.dp, top = 2.dp).clip(RoundedCornerShape(6.dp))
-                                        .background(Color(0x333B82F6)).padding(horizontal = 6.dp, vertical = 1.dp)
-                                ) { Text(sn, color = Color(0xFF9DB7FF), fontSize = 10.sp, maxLines = 1) }
+                                        .background(col.copy(alpha = 0.22f)).padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) { Text(v.sourceName, color = col, fontSize = 10.sp, maxLines = 1) }
                             }
                         }
                         if (liveEpg && ch.epgId.isNotEmpty()) {
@@ -1618,7 +1661,7 @@ fun ChannelList(
 @Composable
 fun QualityBadge(n: Int) {
     Box(
-        Modifier.padding(start = 6.dp).background(Color(0xFF3B82F6), RoundedCornerShape(10.dp))
+        Modifier.padding(start = 6.dp).background(Color(0xFF7C5CFF), RoundedCornerShape(10.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp)
     ) { Text("×$n", color = Color.White, fontSize = 11.sp) }
 }
@@ -1632,7 +1675,7 @@ fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: 
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(title, color = Color.White, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
-        if (onTitle != null) Text("Tout ›", color = Color(0xFF3B82F6), fontSize = 12.sp, modifier = Modifier.clickable { onTitle() })
+        if (onTitle != null) Text("Tout ›", color = Color(0xFF7C5CFF), fontSize = 12.sp, modifier = Modifier.clickable { onTitle() })
     }
     LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
         items(groups) { g ->
@@ -1643,7 +1686,7 @@ fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: 
                     contentAlignment = Alignment.Center
                 ) {
                     if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Text("▶", color = Color(0xFF3B82F6), fontSize = 18.sp)
+                    else Text("▶", color = Color(0xFF7C5CFF), fontSize = 18.sp)
                     if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { QualityBadge(g.size) }
                     RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
                 }
@@ -1664,7 +1707,7 @@ fun LivePreview(ch: Ch, epgReady: Int, urlFor: (Ch) -> String? = { it.url }, onF
     }
     DisposableEffect(Unit) { onDispose { player.release() } }
     val now = remember(ch.epgId, ch.srcIdx, epgReady) { EpgStore.nowNext(ch.srcIdx, ch.epgId) }
-    Column(Modifier.fillMaxWidth().background(Color(0xFF0D1117)).padding(8.dp)) {
+    Column(Modifier.fillMaxWidth().background(Color(0xFF0B0F14)).padding(8.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black).clickable { onFullscreen() }
         ) {
@@ -1730,14 +1773,14 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
     var tv by remember(data.name) { mutableStateOf<Tv.Info?>(null) }
     LaunchedEffect(data.name) { tv = try { withContext(Dispatchers.IO) { Tv.lookup(data.name) } } catch (_: Exception) { null } }
     val eps = data.episodesBySeason[season] ?: emptyList()
-    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(Color(0xFF0B0F14)).statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().background(Color(0xFF161B22)).clickable { onBack() }.padding(14.dp),
+            Modifier.fillMaxWidth().background(Color(0xFF151A21)).clickable { onBack() }.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("←", color = Color(0xFF3B82F6), fontSize = 20.sp)
+            Text("←", color = Color(0xFF7C5CFF), fontSize = 20.sp)
             Spacer(Modifier.width(8.dp))
-            Text("Retour", color = Color(0xFF3B82F6), fontSize = 15.sp)
+            Text("Retour", color = Color(0xFF7C5CFF), fontSize = 15.sp)
         }
         LazyColumn(Modifier.fillMaxSize()) {
             item {
@@ -1766,7 +1809,7 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
                                 }
                             if (t.nextDate.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text("Prochain épisode : ${fmtDate(t.nextDate)}", color = Color(0xFF3B82F6), fontSize = 12.sp)
+                                Text("Prochain épisode : ${fmtDate(t.nextDate)}", color = Color(0xFF7C5CFF), fontSize = 12.sp)
                             }
                         }
                     }
@@ -1780,7 +1823,7 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
                             Text(
                                 "Saison $se", color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp,
                                 modifier = Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
-                                    .background(if (sel) Color(0xFF3B82F6) else Color(0xFF1C2430))
+                                    .background(if (sel) Color(0xFF7C5CFF) else Color(0xFF1C2430))
                                     .clickable { season = se }.padding(horizontal = 14.dp, vertical = 8.dp)
                             )
                         }
@@ -1794,7 +1837,7 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
                 ) {
                     Box(Modifier.width(98.dp).height(55.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430)), contentAlignment = Alignment.Center) {
                         if (ep.logo.isNotEmpty()) AsyncImage(model = ep.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        else Text("▶", color = Color(0xFF3B82F6), fontSize = 18.sp)
+                        else Text("▶", color = Color(0xFF7C5CFF), fontSize = 18.sp)
                     }
                     Spacer(Modifier.width(10.dp))
                     Text(ep.name, color = Color.White, fontSize = 13.sp, maxLines = 2, modifier = Modifier.weight(1f))
@@ -1838,7 +1881,7 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
                                 .clickable { onPlay(ch) }.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF0D1117)), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF0B0F14)), contentAlignment = Alignment.Center) {
                                 if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                                 else Text("⚽", fontSize = 12.sp)
                             }
@@ -1856,7 +1899,7 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
             Foot.LEAGUES.forEach { (lname, _) ->
                 val lm = ms.filter { it.league == lname && it.ts > System.currentTimeMillis() - 2 * 60 * 60 * 1000L }
                 if (lm.isNotEmpty()) {
-                    item { Text(lname, color = Color(0xFF3B82F6), fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 2.dp)) }
+                    item { Text(lname, color = Color(0xFF7C5CFF), fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 2.dp)) }
                     items(lm) { m -> MatchRow(m, channelsFor(m), onPlay) }
                 }
             }
@@ -1873,9 +1916,9 @@ fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
                 channels.forEach { ch ->
                     Text(
-                        "📺 ${ch.name}", color = Color(0xFF3B82F6), fontSize = 12.sp, maxLines = 1,
+                        "📺 ${ch.name}", color = Color(0xFF7C5CFF), fontSize = 12.sp, maxLines = 1,
                         modifier = Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
-                            .background(Color(0x223B82F6)).clickable { onPlay(ch) }.padding(horizontal = 8.dp, vertical = 5.dp)
+                            .background(Color(0x227C5CFF)).clickable { onPlay(ch) }.padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -2156,7 +2199,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     )
                 if (curCh.sourceName.isNotBlank())
                     Box(
-                        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(14.dp)).background(Color(0x33FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp)
+                        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(14.dp)).background(srcColor(curCh.srcIdx).copy(alpha = 0.85f)).padding(horizontal = 10.dp, vertical = 5.dp)
                     ) { Text(curCh.sourceName, color = Color.White, fontSize = 12.sp, maxLines = 1) }
             }
         }
@@ -2198,14 +2241,14 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 Row(
                     Modifier.fillMaxWidth()
                         .clickable(enabled = liveCats != null) { showCatPick = !showCatPick }
-                        .background(Color(0xFF161B22)).padding(horizontal = 14.dp, vertical = 12.dp),
+                        .background(Color(0xFF151A21)).padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("CATÉGORIE", color = Color(0xFF66738A), fontSize = 9.sp)
                         Text(curCatName.ifEmpty { "Chaînes" }, color = Color.White, fontSize = 14.sp, maxLines = 1)
                     }
-                    if (liveCats != null) Text(if (showCatPick) "▲" else "▼", color = Color(0xFF3B82F6), fontSize = 12.sp)
+                    if (liveCats != null) Text(if (showCatPick) "▲" else "▼", color = Color(0xFF7C5CFF), fontSize = 12.sp)
                 }
                 if (showCatPick && liveCats != null) {
                     LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -2215,7 +2258,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                                 cat, color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp, maxLines = 1,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) Color(0xFF3B82F6) else Color(0x14FFFFFF))
+                                    .background(if (sel) Color(0xFF7C5CFF) else Color(0x14FFFFFF))
                                     .clickable { curCatName = cat; curList = reps; chanSel = 0; showCatPick = false }
                                     .padding(horizontal = 14.dp, vertical = 11.dp)
                             )
@@ -2230,7 +2273,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                             val isSel = i == chanSel
                             Row(
                                 Modifier.fillMaxWidth().clickable { chanSel = i; playCh(c) }
-                                    .background(if (isSel) Color(0x333B82F6) else Color.Transparent)
+                                    .background(if (isSel) Color(0x337C5CFF) else Color.Transparent)
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2243,14 +2286,14 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                                 }
                                 Spacer(Modifier.width(9.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(c.name, color = if (isCur) Color(0xFF3B82F6) else Color.White, fontSize = 13.sp, maxLines = 1)
+                                    Text(c.name, color = if (isCur) Color(0xFF7C5CFF) else Color.White, fontSize = 13.sp, maxLines = 1)
                                     if (c.epgId.isNotEmpty()) {
                                         val now = remember(c.epgId, c.srcIdx) { EpgStore.nowNext(c.srcIdx, c.epgId).first }
                                         if (!now.isNullOrBlank())
                                             Text(now, color = Color(0xFF8B98A9), fontSize = 10.sp, maxLines = 1)
                                     }
                                 }
-                                if (isCur) Text("▶", color = Color(0xFF3B82F6), fontSize = 11.sp)
+                                if (isCur) Text("▶", color = Color(0xFF7C5CFF), fontSize = 11.sp)
                             }
                         }
                     }
@@ -2339,13 +2382,13 @@ fun isFranco(name: String): Boolean {
 fun PlayerTool(icon: String, label: String, active: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier.tvFocus(RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
-            .background(if (active) Color(0x333B82F6) else Color.Transparent)
+            .background(if (active) Color(0x337C5CFF) else Color.Transparent)
             .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(icon, fontSize = 17.sp)
         Spacer(Modifier.width(7.dp))
-        Text(label, color = if (active) Color(0xFF3B82F6) else Color.White, fontSize = 13.sp, maxLines = 1)
+        Text(label, color = if (active) Color(0xFF7C5CFF) else Color.White, fontSize = 13.sp, maxLines = 1)
     }
 }
 
@@ -2379,7 +2422,7 @@ fun PlayerSubMenu(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
                 o, color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 14.sp, maxLines = 1,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (sel) Color(0xFF3B82F6) else Color(0x14FFFFFF))
+                    .background(if (sel) Color(0xFF7C5CFF) else Color(0x14FFFFFF))
                     .clickable { onPick(i) }.padding(horizontal = 16.dp, vertical = 11.dp)
             )
         }
@@ -2400,10 +2443,10 @@ fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: () -> Unit, onBack: () -> Unit) {
     }
     BackHandler { onBack() }
     Column(
-        Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding()
+        Modifier.fillMaxSize().background(Color(0xFF0B0F14)).statusBarsPadding()
             .verticalScroll(rememberScrollState()).padding(16.dp)
     ) {
-        TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF3B82F6)) }
+        TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF7C5CFF)) }
         Row {
             val img = (info?.image?.ifEmpty { ch.logo } ?: ch.logo)
             AsyncImage(

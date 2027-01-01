@@ -958,7 +958,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     section == "live" -> {
                         Column(Modifier.fillMaxSize()) {
                             previewCh?.let { pc ->
-                                LivePreview(pc, epgReady) { openPlayer(pc) }
+                                LivePreview(pc, epgReady) { openPlayer(pc, reps) }
                                 Divider(color = Color(0x14FFFFFF))
                             }
                             Box(Modifier.weight(1f)) {

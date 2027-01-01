@@ -465,8 +465,16 @@ object Foot {
         } catch (_: Exception) { 0L }
     }
 
-    fun fixtures(ctx: Context, refresh: Boolean = false): List<FMatch> {
-        val f = File(ctx.cacheDir, "foot_fixtures.json")
+    private fun keep(m: FMatch): Boolean {
+        val h = footKey(m.home); val a = footKey(m.away)
+        return CLUBS.any { h.contains(it) || a.contains(it) }
+    }
+    // Renvoie les matchs des clubs suivis. Le filtre est appliqué à CHAQUE lecture
+    // (le cache stocke toutes les rencontres des ligues, non filtrées).
+    fun fixtures(ctx: Context, refresh: Boolean = false): List<FMatch> = rawFixtures(ctx, refresh).filter { keep(it) }
+
+    private fun rawFixtures(ctx: Context, refresh: Boolean): List<FMatch> {
+        val f = File(ctx.cacheDir, "foot_v2.json")
         if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < MAX_AGE_MS) {
             try { return parseCache(f.readText()) } catch (_: Exception) {}
         }
@@ -477,10 +485,7 @@ object Foot {
                     .optJSONArray("events") ?: return@forEach
                 for (i in 0 until arr.length()) {
                     val e = arr.getJSONObject(i)
-                    val home = e.optString("strHomeTeam"); val away = e.optString("strAwayTeam")
-                    val hk = footKey(home); val ak = footKey(away)
-                    if (CLUBS.any { hk.contains(it) || ak.contains(it) })
-                        out.add(FMatch(name, home, away, parseTs(e)))
+                    out.add(FMatch(name, e.optString("strHomeTeam"), e.optString("strAwayTeam"), parseTs(e)))
                 }
             } catch (_: Exception) {}
         }
@@ -529,9 +534,11 @@ object Tv {
     private fun clean(n: String): String {
         var s = n
         s = s.replace(Regex("^\\s*[A-Za-z]{2,3}\\s*[|\\-:]\\s*"), "")   // préfixe pays (FR -, EN |…)
-        s = s.replace(Regex("[\\[(]?\\b(19|20)\\d{2}\\b[\\])]?"), "")   // année
-        s = s.replace(Regex("\\b(4K|UHD|FHD|HD|HEVC|VF|VOSTFR|VOST|MULTI|FR|EN)\\b", RegexOption.IGNORE_CASE), "")
-        s = s.replace("|", " ").replace(Regex("\\s+"), " ").trim()
+        s = s.replace(Regex("\\([^)]*\\)"), " ")                         // (2026), (US), (FR)…
+        s = s.replace(Regex("\\[[^\\]]*\\]"), " ")                       // [tags]
+        s = s.replace(Regex("\\b(19|20)\\d{2}\\b"), " ")                // année isolée
+        s = s.replace(Regex("\\b(4K|UHD|FHD|HD|HEVC|VF|VOSTFR|VOST|MULTI|FR|EN|US|VOD)\\b", RegexOption.IGNORE_CASE), " ")
+        s = s.replace("|", " ").replace(Regex("[_]+"), " ").replace(Regex("\\s+"), " ").trim()
         return s
     }
     // Cache mémoire simple (par nom nettoyé) pour éviter de refrapper TVmaze
@@ -611,7 +618,7 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
     val scope = rememberCoroutineScope()
 
     Column(
-        Modifier.fillMaxSize().background(Color(0xFF0D1117))
+        Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding()
             .verticalScroll(rememberScrollState()).padding(24.dp)
     ) {
         Spacer(Modifier.height(24.dp))
@@ -662,7 +669,7 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
 
 @Composable
 fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).padding(16.dp)) {
+    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding().padding(16.dp)) {
         TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF3B82F6)) }
         Text("Mes playlists", color = Color.White, fontSize = 22.sp)
         Spacer(Modifier.height(12.dp))
@@ -796,7 +803,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         return
     }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117))) {
+    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().background(Color(0xFF161B22)).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
@@ -1146,9 +1153,14 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
     var tv by remember(data.name) { mutableStateOf<Tv.Info?>(null) }
     LaunchedEffect(data.name) { tv = try { withContext(Dispatchers.IO) { Tv.lookup(data.name) } } catch (_: Exception) { null } }
     val eps = data.episodesBySeason[season] ?: emptyList()
-    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117))) {
-        Row(Modifier.fillMaxWidth().background(Color(0xFF161B22)).clickable { onBack() }.padding(12.dp)) {
-            Text("← Retour", color = Color(0xFF3B82F6), fontSize = 14.sp)
+    Column(Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().background(Color(0xFF161B22)).clickable { onBack() }.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("←", color = Color(0xFF3B82F6), fontSize = 20.sp)
+            Spacer(Modifier.width(8.dp))
+            Text("Retour", color = Color(0xFF3B82F6), fontSize = 15.sp)
         }
         LazyColumn(Modifier.fillMaxSize()) {
             item {
@@ -1225,9 +1237,11 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
         try { matches = withContext(Dispatchers.IO) { Foot.fixtures(ctx) } } catch (_: Exception) { err = true }
     }
     val sportReps = remember(liveItems) {
-        val kw = listOf("BEIN", "CANAL+ SPORT", "CANAL + SPORT", "RMC SPORT", "DAZN", "ESPN", "SKY SPORT", "BT SPORT", "TNT SPORT", "ELEVEN", "LIGUE 1", "FOOT", "SPORT")
-        liveItems.filter { ch -> ch.url != null && kw.any { ch.name.uppercase().contains(it) } }
-            .groupBy { normKey(it.name) }.map { it.value[0] }.sortedBy { it.name }
+        // Diffuseurs francophones demandés
+        val kw = listOf("CANAL+", "CANAL +", "BEIN", "DAZN", "DISNEY", "RMC SPORT", "EUROSPORT", "LIGUE 1")
+        liveItems.filter { ch ->
+            ch.url != null && kw.any { ch.name.uppercase().contains(it) } && (isFranco(ch.name) || isFranco(ch.group))
+        }.groupBy { normKey(it.name) }.map { it.value[0] }.sortedBy { it.name }
     }
     fun channelsFor(m: FMatch): List<Ch> {
         val h = teamTokens(m.home); val a = teamTokens(m.away)
@@ -1771,7 +1785,7 @@ fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: () -> Unit, onBack: () -> Unit) {
     }
     BackHandler { onBack() }
     Column(
-        Modifier.fillMaxSize().background(Color(0xFF0D1117))
+        Modifier.fillMaxSize().background(Color(0xFF0D1117)).statusBarsPadding()
             .verticalScroll(rememberScrollState()).padding(16.dp)
     ) {
         TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF3B82F6)) }

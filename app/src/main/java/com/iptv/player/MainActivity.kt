@@ -82,6 +82,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.io.File
+import java.security.MessageDigest
 
 /* ---------------- Données ---------------- */
 data class Cfg(
@@ -365,22 +366,42 @@ object Stalker {
         val b = base(host)
         return listOf("$b/portal.php", "$b/server/load.php", "$b/stalker_portal/server/load.php", "$b/c/portal.php")
     }
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02X".format(it) }
+    private fun sha256(s: String) = hex(MessageDigest.getInstance("SHA-256").digest(s.toByteArray()))
+    private fun md5(s: String) = hex(MessageDigest.getInstance("MD5").digest(s.toByteArray()))
+    private fun serial(mac: String) = md5(mac).substring(0, 13)
+    private fun deviceId(mac: String) = sha256(mac.uppercase())
+
     private fun req(ep: String, cfg: Cfg, token: String?, query: String): String {
         val c = URL("$ep?$query").openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 25000; c.requestMethod = "GET"
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3")
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG250 stbapp ver: 2 rev: 369 Safari/533.3")
+        c.setRequestProperty("X-User-Agent", "Model: MAG250; Link: WiFi")
         c.setRequestProperty("Cookie", "mac=${cfg.mac}; stb_lang=fr; timezone=Europe/Paris")
         c.setRequestProperty("Referer", base(cfg.host) + "/c/")
         if (token != null) c.setRequestProperty("Authorization", "Bearer $token")
         c.inputStream.bufferedReader().use { return it.readText() }
     }
+    // Profil MAG complet (SN + device_id + signature) — améliore la compatibilité des portails exigeants
+    private fun getProfile(ep: String, cfg: Cfg, token: String) {
+        val mac = cfg.mac.uppercase()
+        val sn = serial(mac)
+        val dev = deviceId(mac)
+        val sig = sha256(sn + mac)
+        val metrics = URLEncoder.encode("{\"mac\":\"$mac\",\"sn\":\"$sn\",\"model\":\"MAG250\",\"type\":\"STB\",\"uid\":\"$dev\",\"random\":\"\"}", "UTF-8")
+        val q = "type=stb&action=get_profile&hd=1&ver=ImageDescription:%200.2.18-r23;%20ImageDate:%20Wed%20Aug%2029;%20PORTAL%20version:%205.6.2;%20API%20Version:%20JS%20API%20version:%20343;%20STB%20API%20version:%20146;%20Player%20Engine%20version:%200x58c" +
+            "&num_banks=2&sn=$sn&stb_type=MAG250&client_type=STB&image_version=218&video_out=hdmi" +
+            "&device_id=$dev&device_id2=$dev&signature=$sig&auth_second_step=0&hw_version=1.7-BD-00" +
+            "&not_valid_token=0&metrics=$metrics&hw_version_2=${sha256(mac).lowercase()}&api_signature=262&prehash=0&JsHttpRequest=1-xml"
+        try { req(ep, cfg, token, q) } catch (_: Exception) {}
+    }
     private fun handshake(cfg: Cfg): Tok {
         for (ep in endpoints(cfg.host)) {
             try {
-                val r = req(ep, cfg, null, "type=stb&action=handshake&token=&JsHttpRequest=1-xml")
+                val r = req(ep, cfg, null, "type=stb&action=handshake&token=&prehash=0&JsHttpRequest=1-xml")
                 val tok = org.json.JSONObject(r).optJSONObject("js")?.optString("token", "") ?: ""
                 if (tok.isNotBlank()) {
-                    try { req(ep, cfg, tok, "type=stb&action=get_profile&JsHttpRequest=1-xml") } catch (_: Exception) {}
+                    getProfile(ep, cfg, tok)
                     return Tok(ep, tok, System.currentTimeMillis())
                 }
             } catch (_: Exception) {}
@@ -578,6 +599,43 @@ object Stalker {
         if (out.contains(" ")) out.split(" ").lastOrNull { it.startsWith("http") }?.let { out = it }
         return out
     }
+
+    // ---- Chargement à la demande par catégorie (hybride) ----
+    fun categories(cfg: Cfg, type: String): List<Pair<String, String>> {
+        val t = auth(cfg)
+        return genres(t, cfg, type).entries.map { it.key to it.value }.sortedBy { it.second.lowercase() }
+    }
+    private fun loadCat(cfg: Cfg, type: String, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit): List<Ch> {
+        val t = auth(cfg)
+        val list = ArrayList<Ch>()
+        var p = 1; var total = Int.MAX_VALUE; var per = 14
+        while (list.size < 2000 && p <= 80) {
+            val js = try {
+                org.json.JSONObject(req(t.ep, cfg, t.token, "type=$type&action=get_ordered_list&category=$catId&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
+            } catch (_: Exception) { null } ?: break
+            total = js.optInt("total_items", list.size)
+            per = js.optInt("max_page_items", 14).coerceAtLeast(1)
+            val data = js.optJSONArray("data") ?: break
+            if (data.length() == 0) break
+            for (i in 0 until data.length()) {
+                val o = data.getJSONObject(i)
+                val id = o.optString("id"); val cmd = o.optString("cmd")
+                var logo = o.optString("screenshot_uri").ifBlank { o.optString("cover").ifBlank { o.optString("pic") } }
+                if (logo.isNotBlank() && !logo.startsWith("http")) logo = base(cfg.host) + logo
+                val rating = o.optString("rating_imdb").ifBlank { o.optString("rating") }
+                if (type == "series")
+                    list.add(Ch(o.optString("name"), logo, catTitle, null, seriesId = "stk:$id", rating = rating))
+                else
+                    list.add(Ch(o.optString("name"), logo, catTitle, "stalkervod://${cfg.host}#$id", cmd = cmd, rating = rating))
+            }
+            onProgress(list.toList())
+            if (list.size >= total || data.length() < per) break
+            p++
+        }
+        return list
+    }
+    fun loadVodCategory(cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(cfg, "vod", catId, catTitle, onProgress)
+    fun loadSeriesCategory(cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(cfg, "series", catId, catTitle, onProgress)
 }
 
 /* ---------------- Guide EPG complet (XMLTV, en cache) ---------------- */
@@ -1020,6 +1078,9 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var previewGroup by remember { mutableStateOf<List<Ch>?>(null) }
     var srcFilter by remember { mutableStateOf(-1) } // -1 = toutes les playlists
     var loadGen by remember { mutableIntStateOf(0) }
+    // Stalker VOD/séries : catégories connues (idx source -> liste (catId,titre)) + catégories déjà chargées
+    var stalkerCatList by remember { mutableStateOf<Map<Int, List<Pair<String, String>>>>(emptyMap()) }
+    var loadedStalkerCats by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
@@ -1050,46 +1111,86 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
+        stalkerCatList = emptyMap(); loadedStalkerCats = emptySet()
+        val hasStalkerVodSeries = (sec == "vod" || sec == "series") && sources.any { it.kind == "stalker" }
         val cached = memCache[sec]
-        if (cached != null && !forceRefresh) { items = cached; loading = false; return }
+        if (cached != null && !forceRefresh && !hasStalkerVodSeries) { items = cached; loading = false; return }
         loadGen++
         val gen = loadGen
         loading = true
         items = emptyList()
         scope.launch {
-            val results = arrayOfNulls<List<Ch>>(sources.size)
+            val res = arrayOfNulls<List<Ch>>(sources.size)
             var shown = false
-            fun rebuild(): List<Ch> { val acc = ArrayList<Ch>(); results.forEach { it?.let { l -> acc.addAll(l) } }; return acc }
+            fun rebuild(): List<Ch> { val acc = ArrayList<Ch>(); res.forEach { it?.let { l -> acc.addAll(l) } }; return acc }
+            fun clearLoad() { if (!shown) { loading = false; shown = true } }
             val jobs = sources.mapIndexed { idx, src ->
                 launch {
                     val sname = src.name.ifEmpty { "Source ${idx + 1}" }
-                    fun publish(raw: List<Ch>) {
-                        if (gen != loadGen) return
-                        results[idx] = raw.map { it.copy(srcIdx = idx, sourceName = sname) }
-                        items = rebuild()
-                        if (!shown) { loading = false; shown = true }
-                    }
-                    // flux incrémental (Stalker, lent) : afficher au fur et à mesure
-                    val onProg: (List<Ch>) -> Unit = { raw -> scope.launch(Dispatchers.Main) { publish(raw) } }
-                    val finalList = withContext(Dispatchers.IO) {
-                        try {
-                            when {
-                                src.kind == "stalker" -> when (sec) {
-                                    "vod" -> Stalker.loadVod(src, onProg).second
-                                    "series" -> Stalker.loadSeries(src, onProg).second
-                                    else -> Stalker.loadLive(src).second
-                                }
-                                sec == "vod" -> Api.loadVod(ctx, src, forceRefresh).second
-                                sec == "series" -> Api.loadSeries(ctx, src, forceRefresh).second
-                                else -> Api.loadLive(ctx, src, forceRefresh).second
+                    fun tag(l: List<Ch>) = l.map { it.copy(srcIdx = idx, sourceName = sname) }
+                    if (src.kind == "stalker" && (sec == "vod" || sec == "series")) {
+                        // Hybride : catégories tout de suite, puis préchargement des 3 premières
+                        val cats = withContext(Dispatchers.IO) { try { Stalker.categories(src, sec) } catch (_: Exception) { emptyList() } }
+                        if (gen != loadGen) return@launch
+                        stalkerCatList = stalkerCatList + (idx to cats)
+                        res[idx] = emptyList(); items = rebuild(); clearLoad()
+                        val acc = ArrayList<Ch>()
+                        for ((cid, ctitle) in cats.take(3)) {
+                            if (gen != loadGen) return@launch
+                            val catList = withContext(Dispatchers.IO) {
+                                try {
+                                    val prog: (List<Ch>) -> Unit = { partial -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(acc + partial); items = rebuild(); clearLoad() } } }
+                                    if (sec == "vod") Stalker.loadVodCategory(src, cid, ctitle, prog) else Stalker.loadSeriesCategory(src, cid, ctitle, prog)
+                                } catch (_: Exception) { emptyList() }
                             }
-                        } catch (_: Exception) { emptyList() }
+                            acc.addAll(catList)
+                            if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
+                            loadedStalkerCats = loadedStalkerCats + "$idx|$cid"
+                        }
+                    } else {
+                        val onProg: (List<Ch>) -> Unit = { raw -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(raw); items = rebuild(); clearLoad() } } }
+                        val finalList = withContext(Dispatchers.IO) {
+                            try {
+                                when {
+                                    src.kind == "stalker" -> Stalker.loadLive(src).second
+                                    sec == "vod" -> Api.loadVod(ctx, src, forceRefresh).second
+                                    sec == "series" -> Api.loadSeries(ctx, src, forceRefresh).second
+                                    else -> Api.loadLive(ctx, src, forceRefresh).second
+                                }
+                            } catch (_: Exception) { emptyList() }
+                        }
+                        if (gen == loadGen) { res[idx] = tag(finalList); items = rebuild(); clearLoad() }
                     }
-                    publish(finalList)
                 }
             }
             jobs.forEach { it.join() }
             if (gen == loadGen) { loading = false; memCache[sec] = rebuild() }
+        }
+    }
+    // Chargement à la demande d'une catégorie Stalker (quand on la sélectionne)
+    fun loadStalkerCat(title: String) {
+        stalkerCatList.forEach { (idx, cats) ->
+            val pair = cats.firstOrNull { it.second == title } ?: return@forEach
+            val key = "$idx|${pair.first}"
+            if (key in loadedStalkerCats) return@forEach
+            loadedStalkerCats = loadedStalkerCats + key
+            val src = sources.getOrNull(idx) ?: return@forEach
+            val sname = src.name.ifEmpty { "Source ${idx + 1}" }
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val prog: (List<Ch>) -> Unit = { raw ->
+                            scope.launch(Dispatchers.Main) {
+                                val have = items.mapNotNull { it.url ?: it.seriesId }.toHashSet()
+                                val add = raw.filter { (it.url ?: it.seriesId) !in have }.map { it.copy(srcIdx = idx, sourceName = sname) }
+                                if (add.isNotEmpty()) items = items + add
+                            }
+                        }
+                        if (section == "vod") Stalker.loadVodCategory(src, pair.first, title, prog)
+                        else Stalker.loadSeriesCategory(src, pair.first, title, prog)
+                    }
+                } catch (_: Exception) {}
+            }
         }
     }
     fun openPlayer(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null) {
@@ -1118,6 +1219,9 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
     }
     LaunchedEffect(section) { loadSection(section) }
+    LaunchedEffect(selCat, section) {
+        if (selCat.isNotEmpty() && (section == "vod" || section == "series")) loadStalkerCat(selCat)
+    }
     LaunchedEffect(items, section) {
         if (section == "live" && items.isNotEmpty()) {
             val srcs = items.map { it.srcIdx }.distinct()
@@ -1183,7 +1287,10 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
         val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
         val srcItems = remember(items, srcFilter) { if (srcFilter in sources.indices) items.filter { it.srcIdx == srcFilter } else items }
-        val allCats = remember(srcItems) { srcItems.map { it.group }.distinct().filter { it.isNotEmpty() } }
+        val stalkerTitles = remember(stalkerCatList, srcFilter) {
+            stalkerCatList.filterKeys { srcFilter < 0 || it == srcFilter }.values.flatten().map { it.second }
+        }
+        val allCats = remember(srcItems, stalkerTitles) { (srcItems.map { it.group } + stalkerTitles).distinct().filter { it.isNotEmpty() } }
         val orderedAll = remember(allCats, catOrder, favCats) {
             if (catOrder.isNotEmpty()) {
                 val idx = catOrder.withIndex().associate { (i, c) -> c to i }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -122,6 +123,25 @@ fun saveFavCats(c: Context, section: String, fav: Set<String>) {
 fun loadFavCats(c: Context, section: String): Set<String> {
     val s = c.getSharedPreferences("iptv", 0).getString("favcat_$section", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }.toSet()
+}
+// Favoris de chaînes/films (par URL, toutes sections)
+fun saveFavCh(c: Context, fav: Set<String>) {
+    c.getSharedPreferences("iptv", 0).edit().putString("favch", fav.joinToString("\n")).apply()
+}
+fun loadFavCh(c: Context): Set<String> {
+    val s = c.getSharedPreferences("iptv", 0).getString("favch", "") ?: ""
+    return s.split("\n").filter { it.isNotBlank() }.toSet()
+}
+// Lus récemment, par section : liste de "url\tnom", plus récent en tête
+fun pushRecent(c: Context, section: String, url: String, name: String) {
+    val cur = loadRecents(c, section).filter { it.first != url }
+    val list = (listOf(url to name) + cur).take(12)
+    c.getSharedPreferences("iptv", 0).edit()
+        .putString("recents_$section", list.joinToString("\n") { it.first + "\t" + it.second }).apply()
+}
+fun loadRecents(c: Context, section: String): List<Pair<String, String>> {
+    val s = c.getSharedPreferences("iptv", 0).getString("recents_$section", "") ?: ""
+    return s.split("\n").filter { it.contains("\t") }.map { val p = it.split("\t", limit = 2); p[0] to p[1] }
 }
 fun loadSources(c: Context): List<Cfg> {
     val p = c.getSharedPreferences("iptv", 0)
@@ -404,12 +424,17 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var vodInfo by remember { mutableStateOf<Ch?>(null) }
     var episodes by remember { mutableStateOf<List<Ch>?>(null) }
     var epTitle by remember { mutableStateOf("") }
-    var qualityPick by remember { mutableStateOf<List<Ch>?>(null) }
     var playQueue by remember { mutableStateOf<List<Ch>?>(null) }
     var showCats by remember { mutableStateOf(false) }
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
+    var favCh by remember { mutableStateOf(loadFavCh(ctx)) }
+    var qualityList by remember { mutableStateOf<List<Ch>?>(null) }
+    var vodGroup by remember { mutableStateOf<List<Ch>?>(null) }
+    var showFavOnly by remember { mutableStateOf(false) }
+    var recentsVer by remember { mutableIntStateOf(0) }
+    val epgCache = remember { mutableStateMapOf<String, Pair<String?, String?>>() }
 
     fun srcOf(ch: Ch): Cfg = sources.getOrElse(ch.srcIdx) { sources.first() }
 
@@ -437,16 +462,13 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             items = merged; memCache[sec] = merged; loading = false
         }
     }
-    fun openPlayer(ch: Ch, queue: List<Ch>? = null) {
+    fun openPlayer(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null) {
         playQueue = queue
-        if (ch.url != null) {
-            ctx.getSharedPreferences("iptv", 0).edit()
-                .putString("last_name_$section", ch.name)
-                .putString("last_url_$section", ch.url).apply()
-        }
+        qualityList = qualities
+        if (ch.url != null) { pushRecent(ctx, section, ch.url, ch.name); recentsVer++ }
         playing = ch
     }
-    fun onItem(ch: Ch, queue: List<Ch>? = null) {
+    fun onItem(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null) {
         when {
             ch.seriesId != null -> {
                 epTitle = ch.name
@@ -455,36 +477,20 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     catch (_: Exception) { episodes = emptyList() }
                 }
             }
-            section == "vod" -> vodInfo = ch
-            else -> openPlayer(ch, queue)
+            section == "vod" -> { vodInfo = ch; vodGroup = qualities }
+            else -> openPlayer(ch, queue, qualities)
         }
     }
     LaunchedEffect(section) { loadSection(section) }
 
     if (playing != null) {
-        PlayerScreen(playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!), playlist = playQueue) { playing = null }
+        PlayerScreen(playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!), playlist = playQueue, qualities = qualityList) { playing = null }
         return
     }
     if (vodInfo != null) {
-        VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), onPlay = { val c = vodInfo!!; vodInfo = null; openPlayer(c) }, onBack = { vodInfo = null })
+        val g = vodGroup
+        VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), onPlay = { val c = vodInfo!!; vodInfo = null; openPlayer(c, null, g) }, onBack = { vodInfo = null })
         return
-    }
-
-    // Boîte de choix de qualité (doublons)
-    qualityPick?.let { variants ->
-        AlertDialog(
-            onDismissRequest = { qualityPick = null },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { qualityPick = null }) { Text("Annuler") } },
-            title = { Text("Choisir la version") },
-            text = {
-                Column {
-                    variants.forEach { v ->
-                        TextButton(onClick = { qualityPick = null; onItem(v) }) { Text(qualityLabel(v)) }
-                    }
-                }
-            }
-        )
     }
 
     Column(Modifier.fillMaxSize().background(Color(0xFF0D1117))) {
@@ -494,6 +500,9 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             SectionBtn("Films", section == "vod") { section = "vod" }
             SectionBtn("Séries", section == "series") { section = "series" }
             Spacer(Modifier.weight(1f))
+            TextButton(onClick = { showFavOnly = !showFavOnly }) {
+                Text(if (showFavOnly) "★" else "☆", color = if (showFavOnly) Color(0xFFF5A623) else Color.White, fontSize = 16.sp)
+            }
             TextButton(onClick = { loadSection(section, forceRefresh = true) }) { Text("↻") }
             TextButton(onClick = onManageSources) { Text("Playlists") }
         }
@@ -506,26 +515,33 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 Text("← Retour · $epTitle", color = Color(0xFF3B82F6))
             }
             val detFiltered = detail.filter { it.name.contains(search, true) }
-            ChannelList(detFiltered.map { listOf(it) }) { g -> openPlayer(g[0], detFiltered) }
+            ChannelList(detFiltered.map { listOf(it) }, false, { srcOf(it) }, emptySet(), {}, epgCache) { g -> openPlayer(g[0], detFiltered) }
             return@Column
         }
 
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
 
-        val sp = ctx.getSharedPreferences("iptv", 0)
-        val lastUrl = sp.getString("last_url_$section", null)
-        val lastName = sp.getString("last_name_$section", null)
-        if (lastUrl != null) {
-            Button(
-                onClick = { openPlayer(Ch(lastName ?: "Dernière lecture", "", "", lastUrl)) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-            ) { Text("▶ Reprendre : ${lastName ?: ""}", maxLines = 1) }
+        val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
+        if (recents.isNotEmpty() && !showFavOnly) {
+            Text("Reprendre", color = Color(0xFF8B98A9), fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
+            LazyRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                items(recents) { (u, n) ->
+                    Column(Modifier.width(120.dp).padding(end = 10.dp).clickable { openPlayer(Ch(n, "", "", u)) }) {
+                        Box(Modifier.fillMaxWidth().height(66.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430)),
+                            contentAlignment = Alignment.Center) {
+                            Text("▶", color = Color(0xFF3B82F6), fontSize = 22.sp)
+                        }
+                        Text(n, color = Color(0xFFE6EDF3), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            }
         }
 
         val allCats = remember(items) { items.map { it.group }.distinct().sortedBy { it.lowercase() } }
         val shown = items.filter {
             it.group !in hiddenCats &&
                 (selCat.isEmpty() || it.group == selCat) &&
+                (!showFavOnly || (it.url != null && it.url in favCh)) &&
                 it.name.contains(search, true)
         }
         // Regroupe les variantes (même contenu en plusieurs qualités / sources)
@@ -541,8 +557,12 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
         Box(Modifier.fillMaxSize()) {
             val reps = remember(groups) { groups.map { it[0] } }
-            val onGroup: (List<Ch>) -> Unit = { g -> if (g.size == 1) onItem(g[0], reps) else qualityPick = g }
-            if (section == "vod" || section == "series") ChannelGrid(groups, onGroup) else ChannelList(groups, onGroup)
+            val onGroup: (List<Ch>) -> Unit = { g -> onItem(g[0], reps, g) }
+            val onFavCh: (Ch) -> Unit = { c ->
+                if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) }
+            }
+            if (section == "vod" || section == "series") ChannelGrid(groups, onGroup)
+            else ChannelList(groups, true, { srcOf(it) }, favCh, onFavCh, epgCache, onGroup)
 
             if (showCats) {
                 Box(Modifier.fillMaxSize().clickable { showCats = false }.background(Color(0x99000000)))
@@ -633,23 +653,46 @@ fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, on
 }
 
 @Composable
-fun ChannelList(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
+fun ChannelList(
+    groups: List<List<Ch>>,
+    liveEpg: Boolean,
+    cfgOf: (Ch) -> Cfg,
+    favUrls: Set<String>,
+    onFav: (Ch) -> Unit,
+    epgCache: androidx.compose.runtime.snapshots.SnapshotStateMap<String, Pair<String?, String?>>,
+    onClick: (List<Ch>) -> Unit
+) {
     if (groups.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Rien ici.", color = Color.Gray) }; return }
     LazyColumn(Modifier.fillMaxSize()) {
         items(groups.take(3000)) { g ->
             val ch = g[0]
-            Row(Modifier.fillMaxWidth().clickable { onClick(g) }.padding(14.dp),
+            Row(Modifier.fillMaxWidth().clickable { onClick(g) }.padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (ch.logo.isNotEmpty()) {
-                    AsyncImage(
-                        model = ch.logo, contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(40.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
+                Box(Modifier.size(42.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430)),
+                    contentAlignment = Alignment.Center) {
+                    if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    else Text("TV", color = Color(0xFF8B98A9), fontSize = 11.sp)
                 }
-                Text(ch.name, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
+                    val sid = ch.streamId
+                    if (liveEpg && sid != null) {
+                        LaunchedEffect(sid) {
+                            if (sid !in epgCache) {
+                                epgCache[sid] = try { withContext(Dispatchers.IO) { Api.shortEpg(cfgOf(ch), sid) } } catch (_: Exception) { null to null }
+                            }
+                        }
+                        val now = epgCache[sid]?.first
+                        if (!now.isNullOrBlank()) Text("En cours : $now", color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1)
+                    }
+                }
                 if (g.size > 1) QualityBadge(g.size)
+                if (ch.url != null) {
+                    Text(if (ch.url in favUrls) "★" else "☆",
+                        color = if (ch.url in favUrls) Color(0xFFF5A623) else Color(0xFF44506A),
+                        fontSize = 18.sp, modifier = Modifier.clickable { onFav(ch) }.padding(start = 6.dp))
+                }
                 if (ch.seriesId != null) Text("›", color = Color.Gray, fontSize = 18.sp)
             }
             Divider(color = Color(0x11FFFFFF))
@@ -696,9 +739,10 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
 }
 
 @Composable
-fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, onBack: () -> Unit) {
+fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
+    var showQuality by remember { mutableStateOf(false) }
     val prefs = remember { ctx.getSharedPreferences("iptv", 0) }
     fun posKeyFor(u: String?): String? = if (resumable && u != null) "pos_" + u.hashCode() else null
     var curCh by remember { mutableStateOf(ch) }
@@ -852,6 +896,26 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 .background(Color(0x99000000), RoundedCornerShape(8.dp))
         ) { Text("⛶ ${resizeLabels[resize]}", color = Color.White) }
+        if (qualities != null && qualities.size > 1) {
+            TextButton(
+                onClick = { showQuality = true },
+                modifier = Modifier.align(Alignment.TopCenter).padding(8.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(8.dp))
+            ) { Text("Qualité ▾", color = Color.White) }
+        }
+        if (showQuality && qualities != null) {
+            Box(Modifier.fillMaxSize().clickable { showQuality = false }.background(Color(0xAA000000)),
+                contentAlignment = Alignment.Center) {
+                Column(Modifier.width(260.dp).background(Color(0xFF161B22), RoundedCornerShape(12.dp)).padding(8.dp)) {
+                    Text("Choisir la version", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(8.dp))
+                    qualities.forEach { v ->
+                        val sel = v.url == curCh.url
+                        Text(qualityLabel(v), color = if (sel) Color(0xFF3B82F6) else Color.White, fontSize = 14.sp,
+                            modifier = Modifier.fillMaxWidth().clickable { showQuality = false; playCh(v) }.padding(12.dp))
+                    }
+                }
+            }
+        }
         if (resumable) {
             TextButton(
                 onClick = { player.seekTo(player.currentPosition + 85000) },

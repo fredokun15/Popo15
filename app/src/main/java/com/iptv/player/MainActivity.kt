@@ -413,23 +413,34 @@ object Stalker {
         if (!force && c != null && System.currentTimeMillis() - c.at < 3 * 60 * 1000L) return c
         val t = handshake(cfg); cache[k] = t; return t
     }
-    fun loadLive(cfg: Cfg): Pair<List<Cat>, List<Ch>> {
+    // Requête de catalogue avec cache disque (pas d'appel réseau si le cache est frais)
+    private const val CAT_TTL = 24 * 60 * 60 * 1000L // 24 h
+    private fun cachedReq(ctx: Context, cfg: Cfg, query: String, ttl: Long = CAT_TTL): String {
+        val f = File(ctx.cacheDir, "stk_" + (cfg.host + "|" + cfg.mac + "|" + query).hashCode() + ".json")
+        if (f.exists() && System.currentTimeMillis() - f.lastModified() < ttl) {
+            try { return f.readText() } catch (_: Exception) {}
+        }
         val t = auth(cfg)
+        val data = req(t.ep, cfg, t.token, query)
+        try { f.writeText(data) } catch (_: Exception) {}
+        return data
+    }
+    private fun parseGenres(json: String): HashMap<String, String> {
         val gm = HashMap<String, String>()
         try {
-            val jsG = org.json.JSONObject(req(t.ep, cfg, t.token, "type=itv&action=get_genres&JsHttpRequest=1-xml")).opt("js")
-            val ga = when (jsG) {
-                is JSONArray -> jsG
-                is org.json.JSONObject -> jsG.optJSONArray("data")
-                else -> null
-            }
+            val jsG = org.json.JSONObject(json).opt("js")
+            val ga = when (jsG) { is JSONArray -> jsG; is org.json.JSONObject -> jsG.optJSONArray("data"); else -> null }
             if (ga != null) for (i in 0 until ga.length()) {
-                val o = ga.getJSONObject(i)
-                gm[o.optString("id")] = o.optString("title").ifBlank { o.optString("name") }
+                val o = ga.getJSONObject(i); gm[o.optString("id")] = o.optString("title").ifBlank { o.optString("name") }
             }
         } catch (_: Exception) {}
+        return gm
+    }
+
+    fun loadLive(ctx: Context, cfg: Cfg): Pair<List<Cat>, List<Ch>> {
+        val gm = parseGenres(cachedReq(ctx, cfg, "type=itv&action=get_genres&JsHttpRequest=1-xml"))
         val list = ArrayList<Ch>()
-        val data = org.json.JSONObject(req(t.ep, cfg, t.token, "type=itv&action=get_all_channels&JsHttpRequest=1-xml"))
+        val data = org.json.JSONObject(cachedReq(ctx, cfg, "type=itv&action=get_all_channels&JsHttpRequest=1-xml"))
             .optJSONObject("js")?.optJSONArray("data") ?: JSONArray()
         for (i in 0 until data.length()) {
             val o = data.getJSONObject(i)
@@ -456,106 +467,15 @@ object Stalker {
         return out
     }
 
-    // Films (VOD) du portail Stalker — onProgress reçoit la liste au fur et à mesure
-    fun loadVod(cfg: Cfg, onProgress: (List<Ch>) -> Unit = {}): Pair<List<Cat>, List<Ch>> {
-        val t = auth(cfg)
-        val gm = HashMap<String, String>()
-        try {
-            val jsG = org.json.JSONObject(req(t.ep, cfg, t.token, "type=vod&action=get_categories&JsHttpRequest=1-xml")).opt("js")
-            val ga = when (jsG) { is JSONArray -> jsG; is org.json.JSONObject -> jsG.optJSONArray("data"); else -> null }
-            if (ga != null) for (i in 0 until ga.length()) {
-                val o = ga.getJSONObject(i); gm[o.optString("id")] = o.optString("title").ifBlank { o.optString("name") }
-            }
-        } catch (_: Exception) {}
-        val list = ArrayList<Ch>()
-        fun addFrom(o: org.json.JSONObject) {
-            val id = o.optString("id"); val cmd = o.optString("cmd")
-            val genre = gm[o.optString("category_id")] ?: "Films"
-            var logo = o.optString("screenshot_uri").ifBlank { o.optString("cover").ifBlank { o.optString("pic") } }
-            if (logo.isNotBlank() && !logo.startsWith("http")) logo = base(cfg.host) + logo
-            val rating = o.optString("rating_imdb").ifBlank { o.optString("rating") }
-            list.add(Ch(o.optString("name"), logo, genre, "stalkervod://${cfg.host}#$id", cmd = cmd, rating = rating))
-        }
-        // pagination globale (category=*) ; repli par catégorie si vide
-        fun page(cat: String, p: Int): org.json.JSONObject? = try {
-            org.json.JSONObject(req(t.ep, cfg, t.token, "type=vod&action=get_ordered_list&category=$cat&sortby=added&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
-        } catch (_: Exception) { null }
-        fun crawl(cat: String, maxPages: Int) {
-            var p = 1; var total = Int.MAX_VALUE; var per = 14
-            while (list.size < 3000 && p <= maxPages) {
-                val js = page(cat, p) ?: break
-                total = js.optInt("total_items", list.size)
-                per = js.optInt("max_page_items", 14).coerceAtLeast(1)
-                val data = js.optJSONArray("data") ?: break
-                if (data.length() == 0) break
-                for (i in 0 until data.length()) addFrom(data.getJSONObject(i))
-                onProgress(list.toList())
-                if (list.size >= total || data.length() < per) break
-                p++
-            }
-        }
-        crawl("*", 80)
-        if (list.isEmpty() && gm.isNotEmpty()) gm.keys.take(25).forEach { if (list.size < 3000) crawl(it, 8) }
-        return emptyList<Cat>() to list
-    }
-
-    private fun genres(t: Tok, cfg: Cfg, type: String): HashMap<String, String> {
-        val gm = HashMap<String, String>()
-        try {
-            val jsG = org.json.JSONObject(req(t.ep, cfg, t.token, "type=$type&action=get_categories&JsHttpRequest=1-xml")).opt("js")
-            val ga = when (jsG) { is JSONArray -> jsG; is org.json.JSONObject -> jsG.optJSONArray("data"); else -> null }
-            if (ga != null) for (i in 0 until ga.length()) {
-                val o = ga.getJSONObject(i); gm[o.optString("id")] = o.optString("title").ifBlank { o.optString("name") }
-            }
-        } catch (_: Exception) {}
-        return gm
-    }
-
-    // Séries du portail Stalker (liste des émissions ; épisodes via seriesInfo)
-    fun loadSeries(cfg: Cfg, onProgress: (List<Ch>) -> Unit = {}): Pair<List<Cat>, List<Ch>> {
-        val t = auth(cfg)
-        val gm = genres(t, cfg, "series")
-        val list = ArrayList<Ch>()
-        fun addShow(o: org.json.JSONObject) {
-            val id = o.optString("id")
-            val genre = gm[o.optString("category_id")] ?: "Séries"
-            var logo = o.optString("screenshot_uri").ifBlank { o.optString("cover").ifBlank { o.optString("pic") } }
-            if (logo.isNotBlank() && !logo.startsWith("http")) logo = base(cfg.host) + logo
-            val rating = o.optString("rating_imdb").ifBlank { o.optString("rating") }
-            list.add(Ch(o.optString("name"), logo, genre, null, seriesId = "stk:$id", rating = rating))
-        }
-        fun page(cat: String, p: Int): org.json.JSONObject? = try {
-            org.json.JSONObject(req(t.ep, cfg, t.token, "type=series&action=get_ordered_list&category=$cat&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
-        } catch (_: Exception) { null }
-        fun crawl(cat: String, maxPages: Int) {
-            var p = 1; var total = Int.MAX_VALUE; var per = 14
-            while (list.size < 3000 && p <= maxPages) {
-                val js = page(cat, p) ?: break
-                total = js.optInt("total_items", list.size)
-                per = js.optInt("max_page_items", 14).coerceAtLeast(1)
-                val data = js.optJSONArray("data") ?: break
-                if (data.length() == 0) break
-                for (i in 0 until data.length()) addShow(data.getJSONObject(i))
-                onProgress(list.toList())
-                if (list.size >= total || data.length() < per) break
-                p++
-            }
-        }
-        crawl("*", 80)
-        if (list.isEmpty() && gm.isNotEmpty()) gm.keys.take(25).forEach { if (list.size < 3000) crawl(it, 8) }
-        return emptyList<Cat>() to list
-    }
-
     // Saisons + épisodes d'une série Stalker
-    fun seriesInfo(cfg: Cfg, seriesId: String, name: String, cover: String): SeriesData {
-        val t = auth(cfg)
+    fun seriesInfo(ctx: Context, cfg: Cfg, seriesId: String, name: String, cover: String): SeriesData {
         val id = seriesId.removePrefix("stk:")
         val map = LinkedHashMap<String, List<Ch>>()
         val order = ArrayList<String>()
         var p = 1
         while (p <= 30) {
             val js = try {
-                org.json.JSONObject(req(t.ep, cfg, t.token, "type=series&action=get_ordered_list&movie_id=$id&category=0&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
+                org.json.JSONObject(cachedReq(ctx, cfg, "type=series&action=get_ordered_list&movie_id=$id&category=0&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
             } catch (_: Exception) { null } ?: break
             val data = js.optJSONArray("data") ?: break
             if (data.length() == 0) break
@@ -601,17 +521,16 @@ object Stalker {
     }
 
     // ---- Chargement à la demande par catégorie (hybride) ----
-    fun categories(cfg: Cfg, type: String): List<Pair<String, String>> {
-        val t = auth(cfg)
-        return genres(t, cfg, type).entries.map { it.key to it.value }.sortedBy { it.second.lowercase() }
+    fun categories(ctx: Context, cfg: Cfg, type: String): List<Pair<String, String>> {
+        return parseGenres(cachedReq(ctx, cfg, "type=$type&action=get_categories&JsHttpRequest=1-xml"))
+            .entries.map { it.key to it.value }.sortedBy { it.second.lowercase() }
     }
-    private fun loadCat(cfg: Cfg, type: String, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit): List<Ch> {
-        val t = auth(cfg)
+    private fun loadCat(ctx: Context, cfg: Cfg, type: String, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit): List<Ch> {
         val list = ArrayList<Ch>()
         var p = 1; var total = Int.MAX_VALUE; var per = 14
         while (list.size < 2000 && p <= 80) {
             val js = try {
-                org.json.JSONObject(req(t.ep, cfg, t.token, "type=$type&action=get_ordered_list&category=$catId&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
+                org.json.JSONObject(cachedReq(ctx, cfg, "type=$type&action=get_ordered_list&category=$catId&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
             } catch (_: Exception) { null } ?: break
             total = js.optInt("total_items", list.size)
             per = js.optInt("max_page_items", 14).coerceAtLeast(1)
@@ -634,8 +553,8 @@ object Stalker {
         }
         return list
     }
-    fun loadVodCategory(cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(cfg, "vod", catId, catTitle, onProgress)
-    fun loadSeriesCategory(cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(cfg, "series", catId, catTitle, onProgress)
+    fun loadVodCategory(ctx: Context, cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(ctx, cfg, "vod", catId, catTitle, onProgress)
+    fun loadSeriesCategory(ctx: Context, cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(ctx, cfg, "series", catId, catTitle, onProgress)
 }
 
 /* ---------------- Guide EPG complet (XMLTV, en cache) ---------------- */
@@ -998,7 +917,7 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
                     val c = Cfg(host.trim().trimEnd('/'), "", "", "ts", name.trim(), kind = "stalker", mac = mac.trim().uppercase())
                     scope.launch {
                         try {
-                            val (_, chs) = withContext(Dispatchers.IO) { Stalker.loadLive(c) }
+                            val (_, chs) = withContext(Dispatchers.IO) { Stalker.loadLive(ctx, c) }
                             if (chs.isEmpty()) error = "Connecté, mais aucune chaîne reçue." else onAdded(c)
                         } catch (e: Exception) { error = "Échec : ${e.message ?: e}" } finally { loading = false }
                     }
@@ -1143,7 +1062,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     fun tag(l: List<Ch>) = l.map { it.copy(srcIdx = idx, sourceName = sname) }
                     if (src.kind == "stalker" && (sec == "vod" || sec == "series")) {
                         // Hybride : catégories tout de suite, puis préchargement des 3 premières
-                        val cats = withContext(Dispatchers.IO) { try { Stalker.categories(src, sec) } catch (_: Exception) { emptyList() } }
+                        val cats = withContext(Dispatchers.IO) { try { Stalker.categories(ctx, src, sec) } catch (_: Exception) { emptyList() } }
                         if (gen != loadGen) return@launch
                         stalkerCatList = stalkerCatList + (idx to cats)
                         res[idx] = emptyList(); items = rebuild(); clearLoad()
@@ -1153,7 +1072,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             val catList = withContext(Dispatchers.IO) {
                                 try {
                                     val prog: (List<Ch>) -> Unit = { partial -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(acc + partial); items = rebuild(); clearLoad() } } }
-                                    if (sec == "vod") Stalker.loadVodCategory(src, cid, ctitle, prog) else Stalker.loadSeriesCategory(src, cid, ctitle, prog)
+                                    if (sec == "vod") Stalker.loadVodCategory(ctx, src, cid, ctitle, prog) else Stalker.loadSeriesCategory(ctx, src, cid, ctitle, prog)
                                 } catch (_: Exception) { emptyList() }
                             }
                             acc.addAll(catList)
@@ -1165,7 +1084,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         val finalList = withContext(Dispatchers.IO) {
                             try {
                                 when {
-                                    src.kind == "stalker" -> Stalker.loadLive(src).second
+                                    src.kind == "stalker" -> Stalker.loadLive(ctx, src).second
                                     sec == "vod" -> Api.loadVod(ctx, src, forceRefresh).second
                                     sec == "series" -> Api.loadSeries(ctx, src, forceRefresh).second
                                     else -> Api.loadLive(ctx, src, forceRefresh).second
@@ -1199,8 +1118,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                                 if (add.isNotEmpty()) items = items + add
                             }
                         }
-                        if (section == "vod") Stalker.loadVodCategory(src, pair.first, title, prog)
-                        else Stalker.loadSeriesCategory(src, pair.first, title, prog)
+                        if (section == "vod") Stalker.loadVodCategory(ctx, src, pair.first, title, prog)
+                        else Stalker.loadSeriesCategory(ctx, src, pair.first, title, prog)
                     }
                 } catch (_: Exception) {}
             }
@@ -1220,7 +1139,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     try {
                         val src = srcOf(ch)
                         seriesData = withContext(Dispatchers.IO) {
-                            if (src.kind == "stalker") Stalker.seriesInfo(src, ch.seriesId!!, ch.name, ch.logo)
+                            if (src.kind == "stalker") Stalker.seriesInfo(ctx, src, ch.seriesId!!, ch.name, ch.logo)
                             else Api.seriesInfo(src, ch.seriesId!!, ch.name, ch.rating)
                         }
                     } catch (_: Exception) { seriesData = SeriesData(ch.name, "", ch.rating, "", ch.logo, "", "", emptyList(), emptyMap()) }

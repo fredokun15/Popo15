@@ -84,7 +84,11 @@ import java.net.URLEncoder
 import java.io.File
 
 /* ---------------- Données ---------------- */
-data class Cfg(val host: String, val user: String, val pass: String, val ext: String, val name: String = "")
+data class Cfg(
+    val host: String, val user: String, val pass: String, val ext: String, val name: String = "",
+    val kind: String = "xtream",   // "xtream" ou "stalker"
+    val mac: String = ""           // adresse MAC pour Stalker Portal
+)
 data class Cat(val id: String, val name: String)
 data class Ch(
     val name: String,
@@ -96,7 +100,8 @@ data class Ch(
     val srcIdx: Int = 0,           // index de la source (playlist) d'origine
     val sourceName: String = "",   // nom de la source, pour le choix de qualité
     val epgId: String = "",        // epg_channel_id (guide XMLTV)
-    val rating: String = ""        // note (sur 10) pour films / séries
+    val rating: String = "",       // note (sur 10) pour films / séries
+    val cmd: String = ""           // commande Stalker (à résoudre via create_link)
 )
 
 // Clé de regroupement : même contenu malgré les variantes de qualité / source
@@ -136,7 +141,8 @@ fun saveSources(c: Context, list: List<Cfg>) {
     list.forEach {
         arr.put(org.json.JSONObject()
             .put("host", it.host).put("user", it.user).put("pass", it.pass)
-            .put("ext", it.ext).put("name", it.name))
+            .put("ext", it.ext).put("name", it.name)
+            .put("kind", it.kind).put("mac", it.mac))
     }
     c.getSharedPreferences("iptv", 0).edit().putString("sources", arr.toString()).apply()
 }
@@ -198,7 +204,8 @@ fun loadSources(c: Context): List<Cfg> {
         val arr = JSONArray(s); val out = ArrayList<Cfg>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            out.add(Cfg(o.optString("host"), o.optString("user"), o.optString("pass"), o.optString("ext", "m3u8"), o.optString("name")))
+            out.add(Cfg(o.optString("host"), o.optString("user"), o.optString("pass"), o.optString("ext", "m3u8"), o.optString("name"),
+                o.optString("kind", "xtream"), o.optString("mac")))
         }
         out
     } catch (e: Exception) { emptyList() }
@@ -339,6 +346,83 @@ object Api {
             }
             dec(0) to dec(1)
         } catch (e: Exception) { null to null }
+    }
+}
+
+/* ---------------- Stalker Portal (MAC) ---------------- */
+object Stalker {
+    private data class Tok(val ep: String, val token: String, val at: Long)
+    private val cache = HashMap<String, Tok>()
+    private fun key(cfg: Cfg) = cfg.host + "|" + cfg.mac
+    private fun base(host: String): String {
+        var h = host.trim().trimEnd('/')
+        if (!h.startsWith("http")) h = "http://$h"
+        // retire un éventuel /c ou /portal.php final pour retrouver la racine
+        h = h.removeSuffix("/portal.php").removeSuffix("/c").trimEnd('/')
+        return h
+    }
+    private fun endpoints(host: String): List<String> {
+        val b = base(host)
+        return listOf("$b/portal.php", "$b/server/load.php", "$b/stalker_portal/server/load.php", "$b/c/portal.php")
+    }
+    private fun req(ep: String, cfg: Cfg, token: String?, query: String): String {
+        val c = URL("$ep?$query").openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 25000; c.requestMethod = "GET"
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3")
+        c.setRequestProperty("Cookie", "mac=${cfg.mac}; stb_lang=fr; timezone=Europe/Paris")
+        c.setRequestProperty("Referer", base(cfg.host) + "/c/")
+        if (token != null) c.setRequestProperty("Authorization", "Bearer $token")
+        c.inputStream.bufferedReader().use { return it.readText() }
+    }
+    private fun handshake(cfg: Cfg): Tok {
+        for (ep in endpoints(cfg.host)) {
+            try {
+                val r = req(ep, cfg, null, "type=stb&action=handshake&token=&JsHttpRequest=1-xml")
+                val tok = org.json.JSONObject(r).optJSONObject("js")?.optString("token", "") ?: ""
+                if (tok.isNotBlank()) {
+                    try { req(ep, cfg, tok, "type=stb&action=get_profile&JsHttpRequest=1-xml") } catch (_: Exception) {}
+                    return Tok(ep, tok, System.currentTimeMillis())
+                }
+            } catch (_: Exception) {}
+        }
+        throw Exception("Stalker : handshake échoué (portail ou MAC invalide)")
+    }
+    private fun auth(cfg: Cfg, force: Boolean = false): Tok {
+        val k = key(cfg); val c = cache[k]
+        if (!force && c != null && System.currentTimeMillis() - c.at < 3 * 60 * 1000L) return c
+        val t = handshake(cfg); cache[k] = t; return t
+    }
+    fun loadLive(cfg: Cfg): Pair<List<Cat>, List<Ch>> {
+        val t = auth(cfg)
+        val gm = HashMap<String, String>()
+        try {
+            val ga = org.json.JSONObject(req(t.ep, cfg, t.token, "type=itv&action=get_genres&JsHttpRequest=1-xml")).optJSONArray("js")
+            if (ga != null) for (i in 0 until ga.length()) { val o = ga.getJSONObject(i); gm[o.optString("id")] = o.optString("title") }
+        } catch (_: Exception) {}
+        val list = ArrayList<Ch>()
+        val data = org.json.JSONObject(req(t.ep, cfg, t.token, "type=itv&action=get_all_channels&JsHttpRequest=1-xml"))
+            .optJSONObject("js")?.optJSONArray("data") ?: JSONArray()
+        for (i in 0 until data.length()) {
+            val o = data.getJSONObject(i)
+            val id = o.optString("id"); val cmd = o.optString("cmd")
+            val genre = gm[o.optString("tv_genre_id")] ?: "Autres"
+            var logo = o.optString("logo")
+            if (logo.isNotBlank() && !logo.startsWith("http")) logo = base(cfg.host) + "/stalker_portal/misc/logos/320/" + logo
+            list.add(Ch(o.optString("name"), logo, genre, "stalker://${cfg.host}#$id", cmd = cmd))
+        }
+        return emptyList<Cat>() to list
+    }
+    fun createLink(cfg: Cfg, cmd: String): String {
+        if (cmd.isBlank()) return ""
+        fun ask(t: Tok): String {
+            val r = req(t.ep, cfg, t.token, "type=itv&action=create_link&cmd=" + URLEncoder.encode(cmd, "UTF-8") + "&JsHttpRequest=1-xml")
+            return org.json.JSONObject(r).optJSONObject("js")?.optString("cmd", "") ?: ""
+        }
+        var out = try { ask(auth(cfg)) } catch (_: Exception) { "" }
+        if (out.isBlank()) out = try { ask(auth(cfg, force = true)) } catch (_: Exception) { "" }
+        // souvent préfixé par "ffmpeg " / "auto " + parfois un id en tête
+        out = out.removePrefix("ffmpeg ").removePrefix("auto ").trim()
+        return out
     }
 }
 
@@ -634,6 +718,8 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var ext by remember { mutableStateOf("m3u8") }
+    var kind by remember { mutableStateOf("xtream") }
+    var mac by remember { mutableStateOf("00:1A:79:") }
     var error by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -645,37 +731,58 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
         Spacer(Modifier.height(24.dp))
         Text(if (canCancel) "Ajouter une playlist" else "Mon lecteur IPTV", color = Color.White, fontSize = 24.sp)
         Spacer(Modifier.height(16.dp))
+        Row {
+            FilterChip(kind == "xtream", { kind = "xtream" }, { Text("Xtream Codes") })
+            Spacer(Modifier.width(8.dp))
+            FilterChip(kind == "stalker", { kind = "stalker" }, { Text("Stalker (MAC)") })
+        }
+        Spacer(Modifier.height(12.dp))
         OutlinedTextField(name, { name = it }, label = { Text("Nom de la playlist (optionnel)") },
             singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(host, { host = it }, label = { Text("Hôte (ex: http://mon-serveur.com:8080)") },
+        OutlinedTextField(host, { host = it },
+            label = { Text(if (kind == "stalker") "URL du portail (ex: http://serveur:port/c/)" else "Hôte (ex: http://mon-serveur.com:8080)") },
             singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(user, { user = it }, label = { Text("Nom d'utilisateur") },
-            singleLine = true, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(pass, { pass = it }, label = { Text("Mot de passe") },
-            singleLine = true, visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions.Default, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(10.dp))
-        Row {
-            FilterChip(ext == "m3u8", { ext = "m3u8" }, { Text("HLS (.m3u8)") })
-            Spacer(Modifier.width(8.dp))
-            FilterChip(ext == "ts", { ext = "ts" }, { Text("MPEG-TS (.ts)") })
+        if (kind == "stalker") {
+            OutlinedTextField(mac, { mac = it }, label = { Text("Adresse MAC (ex: 00:1A:79:xx:xx:xx)") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+        } else {
+            OutlinedTextField(user, { user = it }, label = { Text("Nom d'utilisateur") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(pass, { pass = it }, label = { Text("Mot de passe") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions.Default, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            Row {
+                FilterChip(ext == "m3u8", { ext = "m3u8" }, { Text("HLS (.m3u8)") })
+                Spacer(Modifier.width(8.dp))
+                FilterChip(ext == "ts", { ext = "ts" }, { Text("MPEG-TS (.ts)") })
+            }
         }
         Spacer(Modifier.height(18.dp))
         Button(
             onClick = {
-                if (host.isBlank() || user.isBlank() || pass.isBlank()) { error = "Remplis tous les champs."; return@Button }
                 loading = true; error = ""
-                val c = Cfg(host.trim().trimEnd('/'), user.trim(), pass.trim(), ext, name.trim())
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { Api.loadLive(ctx, c, refresh = true) }   // test de connexion
-                        onAdded(c)
-                    } catch (e: Exception) {
-                        error = "Échec : ${e.message ?: e}"
-                    } finally { loading = false }
+                if (kind == "stalker") {
+                    if (host.isBlank() || mac.isBlank()) { error = "Indique le portail et la MAC."; loading = false; return@Button }
+                    val c = Cfg(host.trim().trimEnd('/'), "", "", "ts", name.trim(), kind = "stalker", mac = mac.trim().uppercase())
+                    scope.launch {
+                        try {
+                            val (_, chs) = withContext(Dispatchers.IO) { Stalker.loadLive(c) }
+                            if (chs.isEmpty()) error = "Connecté, mais aucune chaîne reçue." else onAdded(c)
+                        } catch (e: Exception) { error = "Échec : ${e.message ?: e}" } finally { loading = false }
+                    }
+                } else {
+                    if (host.isBlank() || user.isBlank() || pass.isBlank()) { error = "Remplis tous les champs."; loading = false; return@Button }
+                    val c = Cfg(host.trim().trimEnd('/'), user.trim(), pass.trim(), ext, name.trim())
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { Api.loadLive(ctx, c, refresh = true) }
+                            onAdded(c)
+                        } catch (e: Exception) { error = "Échec : ${e.message ?: e}" } finally { loading = false }
+                    }
                 }
             },
             enabled = !loading, modifier = Modifier.fillMaxWidth()
@@ -741,6 +848,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var epgReady by remember { mutableIntStateOf(0) }
 
     fun srcOf(ch: Ch): Cfg = sources.getOrElse(ch.srcIdx) { sources.first() }
+    // Résout l'URL jouable (Stalker : create_link ; Xtream : URL directe)
+    fun urlFor(c: Ch): String? {
+        val s = srcOf(c)
+        return if (s.kind == "stalker" && (c.url?.startsWith("stalker://") == true)) Stalker.createLink(s, c.cmd) else c.url
+    }
 
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
@@ -752,9 +864,10 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 val acc = ArrayList<Ch>()
                 sources.forEachIndexed { idx, src ->
                     try {
-                        val (_, its) = when (sec) {
-                            "vod" -> Api.loadVod(ctx, src, forceRefresh)
-                            "series" -> Api.loadSeries(ctx, src, forceRefresh)
+                        val (_, its) = when {
+                            src.kind == "stalker" -> if (sec == "live" || sec == "foot") Stalker.loadLive(src) else (emptyList<Cat>() to emptyList<Ch>())
+                            sec == "vod" -> Api.loadVod(ctx, src, forceRefresh)
+                            sec == "series" -> Api.loadSeries(ctx, src, forceRefresh)
                             else -> Api.loadLive(ctx, src, forceRefresh)
                         }
                         val sname = src.name.ifEmpty { "Source ${idx + 1}" }
@@ -808,6 +921,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         PlayerScreen(
             playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!),
             playlist = playQueue, qualities = qualityList, liveCats = liveCatsForPlayer, favUrls = favCh,
+            urlFor = { c -> urlFor(c) },
             onFav = { c -> if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) } }
         ) { playing = null }
         return
@@ -958,7 +1072,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     section == "live" -> {
                         Column(Modifier.fillMaxSize()) {
                             previewCh?.let { pc ->
-                                LivePreview(pc, epgReady) { openPlayer(pc, reps) }
+                                LivePreview(pc, epgReady, { urlFor(it) }) { openPlayer(pc, reps) }
                                 Divider(color = Color(0x14FFFFFF))
                             }
                             Box(Modifier.weight(1f)) {
@@ -1187,12 +1301,12 @@ fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: 
 
 // Aperçu d'une chaîne Live dans un cadre (avec EPG) ; clic = plein écran
 @Composable
-fun LivePreview(ch: Ch, epgReady: Int, onFullscreen: () -> Unit) {
+fun LivePreview(ch: Ch, epgReady: Int, urlFor: (Ch) -> String? = { it.url }, onFullscreen: () -> Unit) {
     val ctx = LocalContextSafe()
     val player = remember { ExoPlayer.Builder(ctx).build().apply { playWhenReady = true } }
     LaunchedEffect(ch.url) {
-        val u = ch.url
-        if (u != null) { player.setMediaItem(MediaItem.fromUri(u)); player.prepare(); player.play() }
+        val u = try { withContext(Dispatchers.IO) { urlFor(ch) } } catch (_: Exception) { ch.url }
+        if (!u.isNullOrBlank()) { player.setMediaItem(MediaItem.fromUri(u)); player.prepare(); player.play() }
     }
     DisposableEffect(Unit) { onDispose { player.release() } }
     val now = remember(ch.epgId, ch.srcIdx, epgReady) { EpgStore.nowNext(ch.srcIdx, ch.epgId) }
@@ -1417,7 +1531,7 @@ fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
 }
 
 @Composable
-fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
+fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), urlFor: (Ch) -> String? = { it.url }, onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
     var uiVisible by remember { mutableStateOf(true) }
@@ -1439,16 +1553,21 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var nameFlash by remember { mutableStateOf(true) }
     val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
-    val player = remember {
-        ExoPlayer.Builder(ctx).build().apply {
-            ch.url?.let {
-                setMediaItem(MediaItem.fromUri(it))
-                val saved = posKeyFor(it)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
-                if (saved > 5000) seekTo(saved)
-                prepare(); playWhenReady = true
+    val scope = rememberCoroutineScope()
+    val player = remember { ExoPlayer.Builder(ctx).build().apply { playWhenReady = true } }
+
+    fun loadMedia(target: Ch) {
+        scope.launch {
+            val u = try { withContext(Dispatchers.IO) { urlFor(target) } } catch (_: Exception) { target.url }
+            if (!u.isNullOrBlank()) {
+                player.setMediaItem(MediaItem.fromUri(u)); player.prepare()
+                val s = posKeyFor(target.url)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
+                if (s > 5000) player.seekTo(s)
+                player.play()
             }
         }
     }
+    LaunchedEffect(Unit) { loadMedia(ch) }
 
     fun savePosOf(u: String?) {
         val k = posKeyFor(u) ?: return
@@ -1460,13 +1579,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         savePosOf(curCh.url)
         curCh = target
         nameFlash = true
-        target.url?.let {
-            player.setMediaItem(MediaItem.fromUri(it))
-            player.prepare()
-            val s = posKeyFor(it)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
-            if (s > 5000) player.seekTo(s)
-            player.play()
-        }
+        loadMedia(target)
     }
     fun zap(delta: Int) {
         val list = curList ?: return

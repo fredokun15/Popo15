@@ -116,6 +116,13 @@ fun loadHidden(c: Context, section: String): Set<String> {
     val s = c.getSharedPreferences("iptv", 0).getString("hidden_$section", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }.toSet()
 }
+fun saveFavCats(c: Context, section: String, fav: Set<String>) {
+    c.getSharedPreferences("iptv", 0).edit().putString("favcat_$section", fav.joinToString("\n")).apply()
+}
+fun loadFavCats(c: Context, section: String): Set<String> {
+    val s = c.getSharedPreferences("iptv", 0).getString("favcat_$section", "") ?: ""
+    return s.split("\n").filter { it.isNotBlank() }.toSet()
+}
 fun loadSources(c: Context): List<Cfg> {
     val p = c.getSharedPreferences("iptv", 0)
     val s = p.getString("sources", null)
@@ -402,6 +409,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var showCats by remember { mutableStateOf(false) }
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
+    var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
 
     fun srcOf(ch: Ch): Cfg = sources.getOrElse(ch.srcIdx) { sources.first() }
 
@@ -438,7 +446,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
         playing = ch
     }
-    fun onItem(ch: Ch) {
+    fun onItem(ch: Ch, queue: List<Ch>? = null) {
         when {
             ch.seriesId != null -> {
                 epTitle = ch.name
@@ -448,10 +456,9 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 }
             }
             section == "vod" -> vodInfo = ch
-            else -> openPlayer(ch)
+            else -> openPlayer(ch, queue)
         }
     }
-    val onGroup: (List<Ch>) -> Unit = { g -> if (g.size == 1) onItem(g[0]) else qualityPick = g }
     LaunchedEffect(section) { loadSection(section) }
 
     if (playing != null) {
@@ -533,12 +540,14 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
 
         Box(Modifier.fillMaxSize()) {
+            val reps = remember(groups) { groups.map { it[0] } }
+            val onGroup: (List<Ch>) -> Unit = { g -> if (g.size == 1) onItem(g[0], reps) else qualityPick = g }
             if (section == "vod" || section == "series") ChannelGrid(groups, onGroup) else ChannelList(groups, onGroup)
 
             if (showCats) {
                 Box(Modifier.fillMaxSize().clickable { showCats = false }.background(Color(0x99000000)))
                 Column(
-                    Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(270.dp)
+                    Modifier.align(Alignment.CenterStart).fillMaxHeight().width(285.dp)
                         .background(Color(0xFF161B22)).padding(8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -546,15 +555,26 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         TextButton(onClick = { showCatSettings = true }) { Text("⚙", fontSize = 18.sp) }
                     }
                     Divider(color = Color(0x22FFFFFF))
+                    val visibleCats = allCats.filter { it !in hiddenCats }
+                    val favVisible = visibleCats.filter { it in favCats }
+                    val others = visibleCats.filter { it !in favCats }
                     LazyColumn(Modifier.weight(1f)) {
                         item {
                             Text("Toutes les catégories",
                                 color = if (selCat.isEmpty()) Color(0xFF3B82F6) else Color.White,
                                 modifier = Modifier.fillMaxWidth().clickable { selCat = ""; showCats = false }.padding(vertical = 12.dp))
                         }
-                        items(allCats.filter { it !in hiddenCats }) { g ->
-                            Text(g, color = if (selCat == g) Color(0xFF3B82F6) else Color.White, maxLines = 1,
-                                modifier = Modifier.fillMaxWidth().clickable { selCat = g; showCats = false }.padding(vertical = 12.dp))
+                        if (favVisible.isNotEmpty()) {
+                            item { Text("★ Favoris", color = Color(0xFFF5A623), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)) }
+                            items(favVisible) { g ->
+                                CatRow(g, selCat == g, true, onPick = { selCat = g; showCats = false },
+                                    onFav = { favCats = favCats - g; saveFavCats(ctx, section, favCats) })
+                            }
+                            item { Divider(color = Color(0x22FFFFFF)) }
+                        }
+                        items(others) { g ->
+                            CatRow(g, selCat == g, false, onPick = { selCat = g; showCats = false },
+                                onFav = { favCats = favCats + g; saveFavCats(ctx, section, favCats) })
                         }
                     }
                 }
@@ -567,19 +587,25 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 confirmButton = { TextButton(onClick = { showCatSettings = false }) { Text("Fermer") } },
                 title = { Text("Catégories visibles") },
                 text = {
-                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                        items(allCats) { g ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Checkbox(
-                                    checked = g !in hiddenCats,
-                                    onCheckedChange = { checked ->
-                                        val ns = hiddenCats.toMutableSet()
-                                        if (checked) ns.remove(g) else ns.add(g)
-                                        hiddenCats = ns; saveHidden(ctx, section, ns)
-                                        if (!checked && selCat == g) selCat = ""
-                                    }
-                                )
-                                Text(g, color = Color.White, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                    Column {
+                        Row {
+                            TextButton(onClick = { hiddenCats = allCats.toSet(); saveHidden(ctx, section, hiddenCats); selCat = "" }) { Text("Tout masquer") }
+                            TextButton(onClick = { hiddenCats = emptySet(); saveHidden(ctx, section, hiddenCats) }) { Text("Tout afficher") }
+                        }
+                        LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                            items(allCats) { g ->
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Checkbox(
+                                        checked = g !in hiddenCats,
+                                        onCheckedChange = { checked ->
+                                            val ns = hiddenCats.toMutableSet()
+                                            if (checked) ns.remove(g) else ns.add(g)
+                                            hiddenCats = ns; saveHidden(ctx, section, ns)
+                                            if (!checked && selCat == g) selCat = ""
+                                        }
+                                    )
+                                    Text(g, color = Color.White, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -594,6 +620,16 @@ fun SectionBtn(label: String, active: Boolean, onClick: () -> Unit) {
     Button(onClick = onClick,
         colors = ButtonDefaults.buttonColors(containerColor = if (active) Color(0xFF3B82F6) else Color(0xFF1C2430)),
         modifier = Modifier.padding(end = 6.dp)) { Text(label, fontSize = 13.sp) }
+}
+
+@Composable
+fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, onFav: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(name, color = if (selected) Color(0xFF3B82F6) else Color.White, maxLines = 1,
+            modifier = Modifier.weight(1f).clickable { onPick() }.padding(vertical = 12.dp))
+        Text(if (fav) "★" else "☆", color = if (fav) Color(0xFFF5A623) else Color(0xFF8B98A9),
+            fontSize = 16.sp, modifier = Modifier.clickable { onFav() }.padding(8.dp))
+    }
 }
 
 @Composable
@@ -663,16 +699,11 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
 fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
-    var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
-    val liveStreamId = ch.streamId
-    if (!resumable && liveStreamId != null) {
-        LaunchedEffect(liveStreamId) {
-            epg = try { withContext(Dispatchers.IO) { Api.shortEpg(cfg, liveStreamId) } } catch (_: Exception) { null }
-        }
-    }
     val prefs = remember { ctx.getSharedPreferences("iptv", 0) }
     fun posKeyFor(u: String?): String? = if (resumable && u != null) "pos_" + u.hashCode() else null
-    var curUrl by remember { mutableStateOf(ch.url) }
+    var curCh by remember { mutableStateOf(ch) }
+    var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
+    var nameFlash by remember { mutableStateOf(true) }
     val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     val player = remember {
@@ -686,22 +717,47 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         }
     }
 
-    // Lecture auto de l'épisode suivant (si une file de lecture est fournie)
+    fun savePosOf(u: String?) {
+        val k = posKeyFor(u) ?: return
+        val d = player.duration
+        if (d > 0 && player.currentPosition > d - 20000) prefs.edit().remove(k).apply()
+        else prefs.edit().putLong(k, player.currentPosition).apply()
+    }
+    fun playCh(target: Ch) {
+        savePosOf(curCh.url)
+        curCh = target
+        nameFlash = true
+        target.url?.let {
+            player.setMediaItem(MediaItem.fromUri(it))
+            player.prepare()
+            val s = posKeyFor(it)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
+            if (s > 5000) player.seekTo(s)
+            player.play()
+        }
+    }
+    fun zap(delta: Int) {
+        val list = playlist ?: return
+        val idx = list.indexOfFirst { it.url == curCh.url }
+        if (idx < 0) return
+        val ni = idx + delta
+        if (ni in list.indices) playCh(list[ni])
+    }
+
+    // EPG qui suit la chaîne courante
+    val curStreamId = curCh.streamId
+    LaunchedEffect(curStreamId, resumable) {
+        epg = if (!resumable && curStreamId != null) {
+            try { withContext(Dispatchers.IO) { Api.shortEpg(cfg, curStreamId) } } catch (_: Exception) { null }
+        } else null
+    }
+    // Affiche puis masque le nom de la chaîne à chaque changement
+    LaunchedEffect(curCh.url, nameFlash) { if (nameFlash) { kotlinx.coroutines.delay(2800); nameFlash = false } }
+
+    // Lecture auto de l'élément suivant en fin de lecture
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED && playlist != null) {
-                    val idx = playlist.indexOfFirst { it.url == curUrl }
-                    val nurl = if (idx >= 0 && idx + 1 < playlist.size) playlist[idx + 1].url else null
-                    if (nurl != null) {
-                        curUrl = nurl
-                        player.setMediaItem(MediaItem.fromUri(nurl))
-                        player.prepare()
-                        val s = posKeyFor(nurl)?.let { prefs.getLong(it, 0L) } ?: 0L
-                        if (s > 5000) player.seekTo(s)
-                        player.play()
-                    }
-                }
+                if (state == Player.STATE_ENDED) zap(1)
             }
         }
         player.addListener(l)
@@ -724,14 +780,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var bright by remember { mutableFloatStateOf(0.5f) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    fun savePos() {
-        val posKey = posKeyFor(curUrl)
-        if (posKey != null) {
-            val d = player.duration
-            if (d > 0 && player.currentPosition > d - 20000) prefs.edit().remove(posKey).apply()
-            else prefs.edit().putLong(posKey, player.currentPosition).apply()
-        }
-    }
+    fun savePos() { savePosOf(curCh.url) }
 
     // Pause en arrière-plan + plein écran paysage + barres masquées ; tout est restauré à la sortie
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -817,19 +866,37 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) { Text(hud, color = Color.White, fontSize = 18.sp) }
         }
-        // EPG (programme en cours / suivant) pour le Live
-        epg?.let { (now, next) ->
-            if (now != null) {
-                Box(
-                    Modifier.align(Alignment.BottomStart).padding(16.dp)
-                        .background(Color(0x99000000), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Column {
-                        Text("En cours : $now", color = Color.White, fontSize = 13.sp, maxLines = 1)
+        // EPG (programme en cours / suivant) + nom de la chaîne pour le Live
+        Box(
+            Modifier.align(Alignment.BottomStart).padding(16.dp)
+                .background(Color(0x99000000), RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Column {
+                if (nameFlash) Text(curCh.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
+                epg?.let { (now, next) ->
+                    if (now != null) {
+                        Text("En cours : $now", color = Color(0xFFDDDDDD), fontSize = 13.sp, maxLines = 1)
                         if (next != null) Text("Ensuite : $next", color = Color(0xFFBBBBBB), fontSize = 12.sp, maxLines = 1)
                     }
                 }
+            }
+        }
+        // Zapping chaîne précédente / suivante
+        if (playlist != null && playlist.size > 1) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = { zap(-1) },
+                    modifier = Modifier.background(Color(0x99000000), RoundedCornerShape(8.dp))
+                ) { Text("⏮", color = Color.White, fontSize = 18.sp) }
+                Spacer(Modifier.width(12.dp))
+                TextButton(
+                    onClick = { zap(1) },
+                    modifier = Modifier.background(Color(0x99000000), RoundedCornerShape(8.dp))
+                ) { Text("⏭", color = Color.White, fontSize = 18.sp) }
             }
         }
     }

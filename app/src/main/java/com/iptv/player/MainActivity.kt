@@ -150,6 +150,19 @@ fun loadFavCats(c: Context, section: String): Set<String> {
     val s = c.getSharedPreferences("iptv", 0).getString("favcat_$section", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }.toSet()
 }
+// Ordre personnalisé des catégories (par section)
+fun saveCatOrder(c: Context, section: String, order: List<String>) {
+    c.getSharedPreferences("iptv", 0).edit().putString("catorder_$section", order.joinToString("\n")).apply()
+}
+fun loadCatOrder(c: Context, section: String): List<String> {
+    val s = c.getSharedPreferences("iptv", 0).getString("catorder_$section", "") ?: ""
+    return s.split("\n").filter { it.isNotBlank() }
+}
+// Nom de catégorie lisible : retire les décorations en début/fin (symboles, tirets)
+fun catLabel(s: String): String {
+    val t = s.trim().replace(Regex("^[^\\p{L}\\p{N}]+"), "").replace(Regex("[^\\p{L}\\p{N}]+$"), "")
+    return t.ifBlank { s.trim() }
+}
 // Favoris de chaînes/films (par URL, toutes sections)
 fun saveFavCh(c: Context, fav: Set<String>) {
     c.getSharedPreferences("iptv", 0).edit().putString("favch", fav.joinToString("\n")).apply()
@@ -715,6 +728,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
+    var catOrder by remember(section) { mutableStateOf(loadCatOrder(ctx, section)) }
     var favCh by remember { mutableStateOf(loadFavCh(ctx)) }
     var qualityList by remember { mutableStateOf<List<Ch>?>(null) }
     var vodGroup by remember { mutableStateOf<List<Ch>?>(null) }
@@ -823,7 +837,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
         if (showSearch && section != "foot") OutlinedTextField(
             search, { search = it },
-            label = { Text(if (selCat.isEmpty()) "Rechercher…" else "Rechercher dans $selCat…") },
+            label = { Text(if (selCat.isEmpty()) "Rechercher…" else "Rechercher dans ${catLabel(selCat)}…") },
             singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
         )
 
@@ -833,9 +847,20 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
         val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
         val allCats = remember(items) { items.map { it.group }.distinct().filter { it.isNotEmpty() } }
-        val visibleCats = remember(allCats, hiddenCats, favCats) {
-            allCats.filter { it !in hiddenCats }
-                .sortedWith(compareByDescending<String> { it in favCats }.thenBy { it.lowercase() })
+        val orderedAll = remember(allCats, catOrder, favCats) {
+            if (catOrder.isNotEmpty()) {
+                val idx = catOrder.withIndex().associate { (i, c) -> c to i }
+                allCats.sortedWith(compareBy({ idx[it] ?: Int.MAX_VALUE }, { it.lowercase() }))
+            } else {
+                allCats.sortedWith(compareByDescending<String> { it in favCats }.thenBy { it.lowercase() })
+            }
+        }
+        val visibleCats = remember(orderedAll, hiddenCats) { orderedAll.filter { it !in hiddenCats } }
+        fun moveCat(cat: String, dir: Int) {
+            val cur = (if (catOrder.isNotEmpty()) catOrder.filter { it in allCats } else orderedAll).toMutableList()
+            allCats.forEach { if (it !in cur) cur.add(it) }
+            val i = cur.indexOf(cat); val j = i + dir
+            if (i >= 0 && j in cur.indices) { cur[i] = cur[j]; cur[j] = cat; catOrder = cur; saveCatOrder(ctx, section, cur) }
         }
         val onFavCh: (Ch) -> Unit = { c ->
             if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) }
@@ -864,7 +889,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         Row(Modifier.fillMaxSize()) {
             // ----- Menu permanent à gauche : filtres + catégories + favoris -----
             Column(
-                Modifier.width(140.dp).fillMaxHeight().background(Color(0xFF10151C)).padding(horizontal = 4.dp, vertical = 6.dp)
+                Modifier.width(158.dp).fillMaxHeight().background(Color(0xFF10151C)).padding(horizontal = 4.dp, vertical = 6.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -922,7 +947,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             item { Rail("▶ Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
                             item { Rail("✨ Pour vous", recoGroups, null) { g -> onItem(g[0], recoGroups.map { it[0] }, g) } }
                             items(catReps) { (cat, creps) ->
-                                Rail(cat, creps.take(20), onTitle = { selCat = cat }) { g -> onItem(g[0], creps.map { it[0] }, g) }
+                                Rail(catLabel(cat), creps.take(20), onTitle = { selCat = cat }) { g -> onItem(g[0], creps.map { it[0] }, g) }
                             }
                         }
                     }
@@ -959,31 +984,36 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         PillButton("🇫🇷 Garder seulement les francophones", filled = true) {
                             hiddenCats = allCats.filter { !isFranco(it) }.toSet(); saveHidden(ctx, section, hiddenCats); selCat = ""
                         }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text("Coche = visible · ▲▼ pour réordonner", color = Color(0xFF66738A), fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
                         LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                            items(allCats) { g ->
+                            items(orderedAll) { g ->
                                 val visible = g !in hiddenCats
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (visible) Color(0x223B82F6) else Color(0x0DFFFFFF))
-                                        .clickable {
-                                            val ns = hiddenCats.toMutableSet()
-                                            if (visible) { ns.add(g); if (selCat == g) selCat = "" } else ns.remove(g)
-                                            hiddenCats = ns; saveHidden(ctx, section, ns)
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Checkbox(
                                         checked = visible,
-                                        onCheckedChange = null,
+                                        onCheckedChange = {
+                                            val ns = hiddenCats.toMutableSet()
+                                            if (visible) { ns.add(g); if (selCat == g) selCat = "" } else ns.remove(g)
+                                            hiddenCats = ns; saveHidden(ctx, section, ns)
+                                        },
                                         colors = CheckboxDefaults.colors(checkedColor = Color(0xFF3B82F6), uncheckedColor = Color(0xFF66738A))
                                     )
                                     Text(
-                                        g, color = if (visible) Color.White else Color(0xFF8B98A9), fontSize = 14.sp, maxLines = 1,
-                                        modifier = Modifier.weight(1f).padding(start = 4.dp)
+                                        catLabel(g), color = if (visible) Color.White else Color(0xFF8B98A9), fontSize = 13.sp, maxLines = 2, lineHeight = 15.sp,
+                                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
                                     )
+                                    Text("▲", color = Color(0xFF8B98A9), fontSize = 16.sp,
+                                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { moveCat(g, -1) }.padding(horizontal = 8.dp, vertical = 4.dp))
+                                    Text("▼", color = Color(0xFF8B98A9), fontSize = 16.sp,
+                                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { moveCat(g, 1) }.padding(horizontal = 8.dp, vertical = 4.dp))
                                 }
                             }
                         }
@@ -1047,10 +1077,10 @@ fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, on
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) Color(0x333B82F6) else Color.Transparent)
     ) {
-        Text(name, color = if (selected) Color(0xFF3B82F6) else Color(0xFFE6EDF3), maxLines = 1, fontSize = 14.sp,
-            modifier = Modifier.weight(1f).tvFocus().clickable { onPick() }.padding(horizontal = 10.dp, vertical = 11.dp))
+        Text(catLabel(name), color = if (selected) Color(0xFF3B82F6) else Color(0xFFE6EDF3), maxLines = 2, fontSize = 13.sp, lineHeight = 15.sp,
+            modifier = Modifier.weight(1f).tvFocus().clickable { onPick() }.padding(horizontal = 8.dp, vertical = 9.dp))
         Text(if (fav) "★" else "☆", color = if (fav) Color(0xFFF5A623) else Color(0xFF66738A),
-            fontSize = 16.sp, modifier = Modifier.tvFocus(CircleShape).clickable { onFav() }.padding(10.dp))
+            fontSize = 15.sp, modifier = Modifier.tvFocus(CircleShape).clickable { onFav() }.padding(8.dp))
     }
 }
 

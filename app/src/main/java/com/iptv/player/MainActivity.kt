@@ -34,8 +34,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -879,7 +883,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         Text(
                             "Toutes", fontSize = 13.sp, maxLines = 1,
                             color = if (selCat.isEmpty()) Color(0xFF3B82F6) else Color(0xFFE6EDF3),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(8.dp))
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).tvFocus(RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
                                 .background(if (selCat.isEmpty()) Color(0x333B82F6) else Color.Transparent)
                                 .clickable { selCat = "" }.padding(horizontal = 8.dp, vertical = 10.dp)
                         )
@@ -1005,11 +1009,21 @@ fun RatingBadge(rating: String, modifier: Modifier = Modifier) {
     }
 }
 
+// Indicateur de focus pour la télécommande (Android TV) : liseré + léger agrandissement
+@Composable
+fun Modifier.tvFocus(shape: Shape = RoundedCornerShape(10.dp), grow: Boolean = false): Modifier {
+    var f by remember { mutableStateOf(false) }
+    return this
+        .onFocusChanged { f = it.isFocused }
+        .then(if (f && grow) Modifier.scale(1.08f) else Modifier)
+        .border(if (f) 3.dp else 0.dp, if (f) Color.White else Color.Transparent, shape)
+}
+
 @Composable
 fun SectionBtn(label: String, active: Boolean, onClick: () -> Unit) {
     Button(onClick = onClick,
         colors = ButtonDefaults.buttonColors(containerColor = if (active) Color(0xFF3B82F6) else Color(0xFF1C2430)),
-        modifier = Modifier.padding(end = 6.dp)) { Text(label, fontSize = 13.sp) }
+        modifier = Modifier.padding(end = 6.dp).tvFocus(RoundedCornerShape(20.dp))) { Text(label, fontSize = 13.sp) }
 }
 
 @Composable
@@ -1034,9 +1048,9 @@ fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, on
             .background(if (selected) Color(0x333B82F6) else Color.Transparent)
     ) {
         Text(name, color = if (selected) Color(0xFF3B82F6) else Color(0xFFE6EDF3), maxLines = 1, fontSize = 14.sp,
-            modifier = Modifier.weight(1f).clickable { onPick() }.padding(horizontal = 10.dp, vertical = 11.dp))
+            modifier = Modifier.weight(1f).tvFocus().clickable { onPick() }.padding(horizontal = 10.dp, vertical = 11.dp))
         Text(if (fav) "★" else "☆", color = if (fav) Color(0xFFF5A623) else Color(0xFF66738A),
-            fontSize = 16.sp, modifier = Modifier.clickable { onFav() }.padding(10.dp))
+            fontSize = 16.sp, modifier = Modifier.tvFocus(CircleShape).clickable { onFav() }.padding(10.dp))
     }
 }
 
@@ -1053,7 +1067,7 @@ fun ChannelList(
     LazyColumn(Modifier.fillMaxSize()) {
         items(groups.take(3000)) { g ->
             val ch = g[0]
-            Row(Modifier.fillMaxWidth().clickable { onClick(g) }.padding(horizontal = 14.dp, vertical = 9.dp),
+            Row(Modifier.fillMaxWidth().tvFocus(RoundedCornerShape(6.dp)).clickable { onClick(g) }.padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(42.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430)),
                     contentAlignment = Alignment.Center) {
@@ -1103,7 +1117,7 @@ fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: 
     LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
         items(groups) { g ->
             val ch = g[0]
-            Column(Modifier.width(104.dp).padding(end = 10.dp).clickable { onItem(g) }) {
+            Column(Modifier.width(104.dp).padding(end = 10.dp).tvFocus(grow = true).clickable { onItem(g) }) {
                 Box(
                     Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430)),
                     contentAlignment = Alignment.Center
@@ -1159,7 +1173,7 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
     ) {
         items(groups.take(3000)) { g ->
             val ch = g[0]
-            Column(Modifier.padding(6.dp).clickable { onClick(g) }) {
+            Column(Modifier.padding(6.dp).tvFocus(grow = true).clickable { onClick(g) }) {
                 Box {
                     AsyncImage(
                         model = ch.logo.ifEmpty { null },
@@ -1245,7 +1259,7 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
                             val sel = se == season
                             Text(
                                 "Saison $se", color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp,
-                                modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(18.dp))
+                                modifier = Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
                                     .background(if (sel) Color(0xFF3B82F6) else Color(0xFF1C2430))
                                     .clickable { season = se }.padding(horizontal = 14.dp, vertical = 8.dp)
                             )
@@ -1255,7 +1269,7 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
             }
             items(eps) { ep ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { onPlay(ep, eps) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().tvFocus(RoundedCornerShape(8.dp)).clickable { onPlay(ep, eps) }.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(Modifier.width(98.dp).height(55.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1C2430)), contentAlignment = Alignment.Center) {
@@ -1300,7 +1314,7 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
                 LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     items(sportReps) { ch ->
                         Row(
-                            Modifier.padding(end = 8.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430))
+                            Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430))
                                 .clickable { onPlay(ch) }.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1340,7 +1354,7 @@ fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
                 channels.forEach { ch ->
                     Text(
                         "📺 ${ch.name}", color = Color(0xFF3B82F6), fontSize = 12.sp, maxLines = 1,
-                        modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(8.dp))
+                        modifier = Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
                             .background(Color(0x223B82F6)).clickable { onPlay(ch) }.padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 }

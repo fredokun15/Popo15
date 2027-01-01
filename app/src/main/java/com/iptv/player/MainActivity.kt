@@ -399,6 +399,96 @@ object EpgStore {
     }
 }
 
+/* ---------------- Football (planning 5 ligues majeures via TheSportsDB) ---------------- */
+data class FMatch(val league: String, val home: String, val away: String, val ts: Long)
+
+object Foot {
+    // nom affiché -> id de ligue TheSportsDB
+    val LEAGUES = listOf(
+        "Ligue 1" to "4334",
+        "Premier League" to "4328",
+        "La Liga" to "4335",
+        "Serie A" to "4332",
+        "Bundesliga" to "4331"
+    )
+    private const val KEY = "123" // clé gratuite publique
+    private const val MAX_AGE_MS = 6 * 60 * 60 * 1000L // cache 6 h
+
+    private fun get(u: String): String {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 25000; c.requestMethod = "GET"
+        c.setRequestProperty("User-Agent", "IPTVPlayer/1.0")
+        c.inputStream.bufferedReader().use { return it.readText() }
+    }
+
+    private fun parseTs(e: org.json.JSONObject): Long {
+        val tsStr = e.optString("strTimestamp", "")
+        if (tsStr.isNotBlank()) {
+            for (fmt in listOf("yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss")) {
+                try {
+                    val sdf = java.text.SimpleDateFormat(fmt, java.util.Locale.US)
+                    if (!fmt.endsWith("XXX")) sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                    return sdf.parse(tsStr)?.time ?: continue
+                } catch (_: Exception) {}
+            }
+        }
+        val d = e.optString("dateEvent", "")
+        val t = e.optString("strTime", "").ifBlank { "00:00:00" }.take(8)
+        return try {
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+            sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            sdf.parse("$d $t")?.time ?: 0L
+        } catch (_: Exception) { 0L }
+    }
+
+    fun fixtures(ctx: Context, refresh: Boolean = false): List<FMatch> {
+        val f = File(ctx.cacheDir, "foot_fixtures.json")
+        if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < MAX_AGE_MS) {
+            try { return parseCache(f.readText()) } catch (_: Exception) {}
+        }
+        val out = ArrayList<FMatch>()
+        LEAGUES.forEach { (name, id) ->
+            try {
+                val arr = org.json.JSONObject(get("https://www.thesportsdb.com/api/v1/json/$KEY/eventsnextleague.php?id=$id"))
+                    .optJSONArray("events") ?: return@forEach
+                for (i in 0 until arr.length()) {
+                    val e = arr.getJSONObject(i)
+                    out.add(FMatch(name, e.optString("strHomeTeam"), e.optString("strAwayTeam"), parseTs(e)))
+                }
+            } catch (_: Exception) {}
+        }
+        out.sortBy { it.ts }
+        try {
+            val jo = org.json.JSONArray()
+            out.forEach { m -> jo.put(org.json.JSONObject().put("l", m.league).put("h", m.home).put("a", m.away).put("t", m.ts)) }
+            f.writeText(jo.toString())
+        } catch (_: Exception) {}
+        return out
+    }
+    private fun parseCache(s: String): List<FMatch> {
+        val arr = org.json.JSONArray(s); val out = ArrayList<FMatch>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(FMatch(o.optString("l"), o.optString("h"), o.optString("a"), o.optLong("t")))
+        }
+        return out
+    }
+}
+
+// Normalise un nom (chaîne ou équipe) pour comparer : majuscules, sans accents ni ponctuation
+fun footKey(s: String): String =
+    s.uppercase().replace('É', 'E').replace('È', 'E').replace('Ê', 'E').replace('À', 'A')
+        .replace('Â', 'A').replace('Ç', 'C').replace('Î', 'I').replace('Ô', 'O').replace('Û', 'U')
+        .map { if (it.isLetterOrDigit() || it == ' ') it else ' ' }.joinToString("")
+
+// Jetons distinctifs d'un nom d'équipe (mots de 4+ lettres, hors mots génériques)
+fun teamTokens(name: String): List<String> {
+    val junk = setOf("REAL", "ATLETICO", "CLUB", "FOOTBALL", "DEPORTIVO", "UNITED", "CITY", "SPORT", "CALCIO")
+    return footKey(name).split(" ").filter { it.length >= 4 && it !in junk }.ifEmpty {
+        footKey(name).split(" ").filter { it.length >= 3 }
+    }
+}
+
 /* ---------------- Activity ---------------- */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -634,17 +724,19 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color(0xFF0D1117))) {
         Row(Modifier.fillMaxWidth().background(Color(0xFF161B22)).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            SectionBtn("Live TV", section == "live") { section = "live" }
-            SectionBtn("Films", section == "vod") { section = "vod" }
-            SectionBtn("Séries", section == "series") { section = "series" }
-            Spacer(Modifier.weight(1f))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                SectionBtn("Live TV", section == "live") { section = "live" }
+                SectionBtn("Films", section == "vod") { section = "vod" }
+                SectionBtn("Séries", section == "series") { section = "series" }
+                SectionBtn("⚽ Foot", section == "foot") { section = "foot" }
+            }
             TextButton(onClick = { showFavOnly = !showFavOnly }) {
                 Text(if (showFavOnly) "★" else "☆", color = if (showFavOnly) Color(0xFFF5A623) else Color.White, fontSize = 16.sp)
             }
             TextButton(onClick = { loadSection(section, forceRefresh = true) }) { Text("↻") }
             TextButton(onClick = onManageSources) { Text("Playlists") }
         }
-        OutlinedTextField(search, { search = it }, label = { Text("Rechercher…") },
+        if (section != "foot") OutlinedTextField(search, { search = it }, label = { Text("Rechercher…") },
             singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
 
         val detail = episodes
@@ -658,6 +750,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
 
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
+
+        if (section == "foot") { FootballContent(items) { openPlayer(it) }; return@Column }
 
         val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
         if (recents.isNotEmpty() && !showFavOnly) {
@@ -968,6 +1062,88 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
                 )
             }
         }
+    }
+}
+
+fun fmtMatch(ts: Long): String {
+    if (ts <= 0) return "Date à confirmer"
+    return java.text.SimpleDateFormat("EEE d MMM · HH:mm", java.util.Locale.FRENCH).format(java.util.Date(ts))
+}
+
+@Composable
+fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
+    val ctx = LocalContextSafe()
+    var matches by remember { mutableStateOf<List<FMatch>?>(null) }
+    var err by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        try { matches = withContext(Dispatchers.IO) { Foot.fixtures(ctx) } } catch (_: Exception) { err = true }
+    }
+    val sportReps = remember(liveItems) {
+        val kw = listOf("BEIN", "CANAL+ SPORT", "CANAL + SPORT", "RMC SPORT", "DAZN", "ESPN", "SKY SPORT", "BT SPORT", "TNT SPORT", "ELEVEN", "LIGUE 1", "FOOT", "SPORT")
+        liveItems.filter { ch -> ch.url != null && kw.any { ch.name.uppercase().contains(it) } }
+            .groupBy { normKey(it.name) }.map { it.value[0] }.sortedBy { it.name }
+    }
+    fun channelsFor(m: FMatch): List<Ch> {
+        val h = teamTokens(m.home); val a = teamTokens(m.away)
+        if (h.isEmpty() || a.isEmpty()) return emptyList()
+        return liveItems.asSequence().filter { ch ->
+            ch.url != null && run { val n = footKey(ch.name); h.any { n.contains(it) } && a.any { n.contains(it) } }
+        }.groupBy { normKey(it.name) }.map { it.value[0] }.take(6)
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (sportReps.isNotEmpty()) {
+            item { Text("Chaînes sport", color = Color(0xFF8B98A9), fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp)) }
+            item {
+                LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                    items(sportReps) { ch ->
+                        Row(
+                            Modifier.padding(end = 8.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430))
+                                .clickable { onPlay(ch) }.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF0D1117)), contentAlignment = Alignment.Center) {
+                                if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                                else Text("⚽", fontSize = 12.sp)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(ch.name, color = Color.White, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+        if (matches == null && !err) item { Box(Modifier.fillMaxWidth().padding(26.dp), Alignment.Center) { CircularProgressIndicator() } }
+        if (err) item { Text("Planning indisponible pour le moment (réseau). Les chaînes sport restent accessibles ci-dessus.", color = Color(0xFF8B98A9), fontSize = 13.sp, modifier = Modifier.padding(16.dp)) }
+        matches?.let { ms ->
+            if (ms.isEmpty() && !err) item { Text("Aucun match à venir trouvé.", color = Color(0xFF8B98A9), modifier = Modifier.padding(16.dp)) }
+            Foot.LEAGUES.forEach { (lname, _) ->
+                val lm = ms.filter { it.league == lname && it.ts > System.currentTimeMillis() - 2 * 60 * 60 * 1000L }
+                if (lm.isNotEmpty()) {
+                    item { Text(lname, color = Color(0xFF3B82F6), fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 2.dp)) }
+                    items(lm) { m -> MatchRow(m, channelsFor(m), onPlay) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Text(fmtMatch(m.ts), color = Color(0xFF8B98A9), fontSize = 11.sp)
+        Text("${m.home}  —  ${m.away}", color = Color.White, fontSize = 14.sp, maxLines = 1)
+        if (channels.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
+                channels.forEach { ch ->
+                    Text(
+                        "📺 ${ch.name}", color = Color(0xFF3B82F6), fontSize = 12.sp, maxLines = 1,
+                        modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x223B82F6)).clickable { onPlay(ch) }.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+        Divider(color = Color(0x0DFFFFFF), modifier = Modifier.padding(top = 8.dp))
     }
 }
 

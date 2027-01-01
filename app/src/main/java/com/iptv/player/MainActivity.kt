@@ -461,7 +461,7 @@ object Stalker {
         } catch (_: Exception) { null }
         fun crawl(cat: String, maxPages: Int) {
             var p = 1; var total = Int.MAX_VALUE; var per = 14
-            while (list.size < 6000 && p <= maxPages) {
+            while (list.size < 3000 && p <= maxPages) {
                 val js = page(cat, p) ?: break
                 total = js.optInt("total_items", list.size)
                 per = js.optInt("max_page_items", 14).coerceAtLeast(1)
@@ -472,8 +472,8 @@ object Stalker {
                 p++
             }
         }
-        crawl("*", 300)
-        if (list.isEmpty() && gm.isNotEmpty()) gm.keys.forEach { crawl(it, 60) }
+        crawl("*", 80)
+        if (list.isEmpty() && gm.isNotEmpty()) gm.keys.take(25).forEach { if (list.size < 3000) crawl(it, 8) }
         return emptyList<Cat>() to list
     }
 
@@ -507,7 +507,7 @@ object Stalker {
         } catch (_: Exception) { null }
         fun crawl(cat: String, maxPages: Int) {
             var p = 1; var total = Int.MAX_VALUE; var per = 14
-            while (list.size < 6000 && p <= maxPages) {
+            while (list.size < 3000 && p <= maxPages) {
                 val js = page(cat, p) ?: break
                 total = js.optInt("total_items", list.size)
                 per = js.optInt("max_page_items", 14).coerceAtLeast(1)
@@ -518,8 +518,8 @@ object Stalker {
                 p++
             }
         }
-        crawl("*", 300)
-        if (list.isEmpty() && gm.isNotEmpty()) gm.keys.forEach { crawl(it, 60) }
+        crawl("*", 80)
+        if (list.isEmpty() && gm.isNotEmpty()) gm.keys.take(25).forEach { if (list.size < 3000) crawl(it, 8) }
         return emptyList<Cat>() to list
     }
 
@@ -1017,6 +1017,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var previewCh by remember { mutableStateOf<Ch?>(null) }
     var previewGroup by remember { mutableStateOf<List<Ch>?>(null) }
     var srcFilter by remember { mutableStateOf(-1) } // -1 = toutes les playlists
+    var loadGen by remember { mutableIntStateOf(0) }
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
@@ -1049,29 +1050,40 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
         val cached = memCache[sec]
         if (cached != null && !forceRefresh) { items = cached; loading = false; return }
+        loadGen++
+        val gen = loadGen
         loading = true
+        items = emptyList()
         scope.launch {
-            val merged = withContext(Dispatchers.IO) {
-                val acc = ArrayList<Ch>()
-                sources.forEachIndexed { idx, src ->
-                    try {
-                        val (_, its) = when {
-                            src.kind == "stalker" -> when (sec) {
-                                "vod" -> Stalker.loadVod(src)
-                                "series" -> Stalker.loadSeries(src)
-                                else -> Stalker.loadLive(src)
+            val results = arrayOfNulls<List<Ch>>(sources.size)
+            var shown = false
+            fun rebuild(): List<Ch> { val acc = ArrayList<Ch>(); results.forEach { it?.let { l -> acc.addAll(l) } }; return acc }
+            val jobs = sources.mapIndexed { idx, src ->
+                launch {
+                    val its = withContext(Dispatchers.IO) {
+                        try {
+                            val (_, list) = when {
+                                src.kind == "stalker" -> when (sec) {
+                                    "vod" -> Stalker.loadVod(src)
+                                    "series" -> Stalker.loadSeries(src)
+                                    else -> Stalker.loadLive(src)
+                                }
+                                sec == "vod" -> Api.loadVod(ctx, src, forceRefresh)
+                                sec == "series" -> Api.loadSeries(ctx, src, forceRefresh)
+                                else -> Api.loadLive(ctx, src, forceRefresh)
                             }
-                            sec == "vod" -> Api.loadVod(ctx, src, forceRefresh)
-                            sec == "series" -> Api.loadSeries(ctx, src, forceRefresh)
-                            else -> Api.loadLive(ctx, src, forceRefresh)
-                        }
-                        val sname = src.name.ifEmpty { "Source ${idx + 1}" }
-                        its.forEach { acc.add(it.copy(srcIdx = idx, sourceName = sname)) }
-                    } catch (_: Exception) {}
+                            val sname = src.name.ifEmpty { "Source ${idx + 1}" }
+                            list.map { it.copy(srcIdx = idx, sourceName = sname) }
+                        } catch (_: Exception) { emptyList() }
+                    }
+                    if (gen != loadGen) return@launch
+                    results[idx] = its
+                    items = rebuild()
+                    if (!shown) { loading = false; shown = true }
                 }
-                acc
             }
-            items = merged; memCache[sec] = merged; loading = false
+            jobs.forEach { it.join() }
+            if (gen == loadGen) { loading = false; memCache[sec] = rebuild() }
         }
     }
     fun openPlayer(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null) {

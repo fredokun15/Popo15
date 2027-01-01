@@ -715,9 +715,12 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     val others = visibleCats.filter { it !in favCats }
                     LazyColumn(Modifier.weight(1f)) {
                         item {
-                            Text("Toutes les catégories",
-                                color = if (selCat.isEmpty()) Color(0xFF3B82F6) else Color.White,
-                                modifier = Modifier.fillMaxWidth().clickable { selCat = ""; showCats = false }.padding(vertical = 12.dp))
+                            Text("Toutes les catégories", fontSize = 14.sp, maxLines = 1,
+                                color = if (selCat.isEmpty()) Color(0xFF3B82F6) else Color(0xFFE6EDF3),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selCat.isEmpty()) Color(0x333B82F6) else Color.Transparent)
+                                    .clickable { selCat = ""; showCats = false }.padding(horizontal = 10.dp, vertical = 11.dp))
                         }
                         if (favVisible.isNotEmpty()) {
                             item { Text("★ Favoris", color = Color(0xFFF5A623), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)) }
@@ -739,32 +742,45 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         if (showCatSettings) {
             AlertDialog(
                 onDismissRequest = { showCatSettings = false },
-                confirmButton = { TextButton(onClick = { showCatSettings = false }) { Text("Fermer") } },
-                title = { Text("Catégories visibles") },
+                containerColor = Color(0xFF161B22),
+                shape = RoundedCornerShape(22.dp),
+                confirmButton = { PillButton("Fermer", filled = true) { showCatSettings = false } },
+                title = { Text("Catégories visibles", color = Color.White) },
                 text = {
                     Column {
-                        Row {
-                            TextButton(onClick = { hiddenCats = allCats.toSet(); saveHidden(ctx, section, hiddenCats); selCat = "" }) { Text("Tout masquer") }
-                            TextButton(onClick = { hiddenCats = emptySet(); saveHidden(ctx, section, hiddenCats) }) { Text("Tout afficher") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PillButton("Tout masquer") { hiddenCats = allCats.toSet(); saveHidden(ctx, section, hiddenCats); selCat = "" }
+                            PillButton("Tout afficher") { hiddenCats = emptySet(); saveHidden(ctx, section, hiddenCats) }
                         }
-                        Button(
-                            onClick = { hiddenCats = allCats.filter { !isFranco(it) }.toSet(); saveHidden(ctx, section, hiddenCats); selCat = "" },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        ) { Text("🇫🇷 Garder seulement les francophones", fontSize = 13.sp) }
+                        Spacer(Modifier.height(10.dp))
+                        PillButton("🇫🇷 Garder seulement les francophones", filled = true) {
+                            hiddenCats = allCats.filter { !isFranco(it) }.toSet(); saveHidden(ctx, section, hiddenCats); selCat = ""
+                        }
+                        Spacer(Modifier.height(12.dp))
                         LazyColumn(Modifier.heightIn(max = 360.dp)) {
                             items(allCats) { g ->
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                    Checkbox(
-                                        checked = g !in hiddenCats,
-                                        onCheckedChange = { checked ->
+                                val visible = g !in hiddenCats
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (visible) Color(0x223B82F6) else Color(0x0DFFFFFF))
+                                        .clickable {
                                             val ns = hiddenCats.toMutableSet()
-                                            if (checked) ns.remove(g) else ns.add(g)
+                                            if (visible) { ns.add(g); if (selCat == g) selCat = "" } else ns.remove(g)
                                             hiddenCats = ns; saveHidden(ctx, section, ns)
-                                            if (!checked && selCat == g) selCat = ""
                                         }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = visible,
+                                        onCheckedChange = null,
+                                        colors = CheckboxDefaults.colors(checkedColor = Color(0xFF3B82F6), uncheckedColor = Color(0xFF66738A))
                                     )
-                                    Text(g, color = Color.White, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                                    Text(
+                                        g, color = if (visible) Color.White else Color(0xFF8B98A9), fontSize = 14.sp, maxLines = 1,
+                                        modifier = Modifier.weight(1f).padding(start = 4.dp)
+                                    )
                                 }
                             }
                         }
@@ -783,12 +799,30 @@ fun SectionBtn(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
+fun PillButton(label: String, filled: Boolean = false, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick, shape = RoundedCornerShape(22.dp),
+        color = if (filled) Color(0xFF3B82F6) else Color(0xFF1C2430)
+    ) {
+        Text(
+            label, color = if (filled) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp, maxLines = 1,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+        )
+    }
+}
+
+@Composable
 fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, onFav: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(name, color = if (selected) Color(0xFF3B82F6) else Color.White, maxLines = 1,
-            modifier = Modifier.weight(1f).clickable { onPick() }.padding(vertical = 12.dp))
-        Text(if (fav) "★" else "☆", color = if (fav) Color(0xFFF5A623) else Color(0xFF8B98A9),
-            fontSize = 16.sp, modifier = Modifier.clickable { onFav() }.padding(8.dp))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Color(0x333B82F6) else Color.Transparent)
+    ) {
+        Text(name, color = if (selected) Color(0xFF3B82F6) else Color(0xFFE6EDF3), maxLines = 1, fontSize = 14.sp,
+            modifier = Modifier.weight(1f).clickable { onPick() }.padding(horizontal = 10.dp, vertical = 11.dp))
+        Text(if (fav) "★" else "☆", color = if (fav) Color(0xFFF5A623) else Color(0xFF66738A),
+            fontSize = 16.sp, modifier = Modifier.clickable { onFav() }.padding(10.dp))
     }
 }
 
@@ -1172,13 +1206,16 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     if (liveCats != null) Text(if (showCatPick) "▲" else "▼", color = Color(0xFF3B82F6), fontSize = 12.sp)
                 }
                 if (showCatPick && liveCats != null) {
-                    LazyColumn(Modifier.weight(1f)) {
+                    LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp)) {
                         items(liveCats) { (cat, reps) ->
+                            val sel = cat == curCatName
                             Text(
-                                cat, color = if (cat == curCatName) Color(0xFF3B82F6) else Color.White, fontSize = 13.sp, maxLines = 1,
-                                modifier = Modifier.fillMaxWidth()
+                                cat, color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp, maxLines = 1,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) Color(0xFF3B82F6) else Color(0x14FFFFFF))
                                     .clickable { curCatName = cat; curList = reps; chanSel = 0; showCatPick = false }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .padding(horizontal = 14.dp, vertical = 11.dp)
                             )
                         }
                     }
@@ -1312,11 +1349,17 @@ fun CircleBtn(label: String, sizeDp: Int, onClick: () -> Unit) {
 
 @Composable
 fun PlayerSubMenu(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Color(0xF2000000)).padding(vertical = 4.dp)) {
+    Column(
+        Modifier.fillMaxWidth().background(Color(0xF20D1117)).padding(horizontal = 8.dp, vertical = 8.dp)
+    ) {
         options.forEachIndexed { i, o ->
+            val sel = i == selected
             Text(
-                o, color = if (i == selected) Color(0xFF3B82F6) else Color.White, fontSize = 14.sp, maxLines = 1,
-                modifier = Modifier.fillMaxWidth().clickable { onPick(i) }.padding(horizontal = 18.dp, vertical = 10.dp)
+                o, color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 14.sp, maxLines = 1,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (sel) Color(0xFF3B82F6) else Color(0x14FFFFFF))
+                    .clickable { onPick(i) }.padding(horizontal = 16.dp, vertical = 11.dp)
             )
         }
     }

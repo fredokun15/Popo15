@@ -672,6 +672,55 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             }
         }
 
+        // ✨ Pour vous : recommandations (favoris + historique), 100% sur l'appareil
+        val recoGroups = remember(items, recents, favCh, section) {
+            if (items.isEmpty()) emptyList()
+            else {
+                val recUrls = recents.map { it.first }.toSet()
+                val score = HashMap<String, Int>()
+                items.forEach { ch ->
+                    val u = ch.url
+                    if (ch.group.isNotEmpty() && u != null) {
+                        if (u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
+                        if (u in recUrls) score[ch.group] = (score[ch.group] ?: 0) + 1
+                    }
+                }
+                if (score.isEmpty()) emptyList()
+                else items.asSequence()
+                    .filter { it.group in score && (it.url == null || (it.url !in recUrls && it.url !in favCh)) }
+                    .groupBy { normKey(it.name) }.values
+                    .sortedByDescending { score[it[0].group] ?: 0 }
+                    .take(18)
+            }
+        }
+        if (recoGroups.isNotEmpty() && selCat.isEmpty() && search.isEmpty() && !showFavOnly) {
+            val recoReps = recoGroups.map { it[0] }
+            Text("✨ Pour vous", color = Color(0xFFF5A623), fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp, top = 8.dp))
+            LazyRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                items(recoGroups) { g ->
+                    val ch = g[0]
+                    val poster = section == "vod" || section == "series"
+                    Column(
+                        Modifier.width(if (poster) 104.dp else 130.dp).padding(end = 10.dp).clickable { onItem(ch, recoReps, g) }
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .then(if (poster) Modifier.aspectRatio(2f / 3f) else Modifier.height(74.dp))
+                                .clip(RoundedCornerShape(10.dp)).background(Color(0xFF1C2430)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (ch.logo.isNotEmpty()) AsyncImage(
+                                model = ch.logo, contentDescription = null,
+                                contentScale = if (poster) ContentScale.Crop else ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            ) else Text("★", color = Color(0xFFF5A623), fontSize = 20.sp)
+                        }
+                        Text(ch.name, color = Color(0xFFE6EDF3), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            }
+        }
+
         val allCats = remember(items) { items.map { it.group }.distinct().sortedBy { it.lowercase() } }
         val shown = items.filter {
             it.group !in hiddenCats &&

@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -32,8 +34,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -46,8 +56,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -594,7 +607,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     }
 
     if (playing != null) {
-        PlayerScreen(playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!), playlist = playQueue, qualities = qualityList) { playing = null }
+        PlayerScreen(
+            playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!),
+            playlist = playQueue, qualities = qualityList, favUrls = favCh,
+            onFav = { c -> if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) } }
+        ) { playing = null }
         return
     }
     if (vodInfo != null) {
@@ -842,10 +859,15 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
 }
 
 @Composable
-fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, onBack: () -> Unit) {
+fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, favUrls: Set<String> = emptySet(), onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
-    var showQuality by remember { mutableStateOf(false) }
+    var uiVisible by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf("") } // "", "quality", "subs", "audio"
+    var tracksVer by remember { mutableIntStateOf(0) }
+    var showChanList by remember { mutableStateOf(false) }
+    var chanSel by remember { mutableIntStateOf(0) }
+    val focusReq = remember { FocusRequester() }
     val prefs = remember { ctx.getSharedPreferences("iptv", 0) }
     fun posKeyFor(u: String?): String? = if (resumable && u != null) "pos_" + u.hashCode() else null
     var curCh by remember { mutableStateOf(ch) }
@@ -889,6 +911,27 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         val ni = idx + delta
         if (ni in list.indices) playCh(list[ni])
     }
+    fun trackList(type: Int): List<Triple<String, TrackGroup, Int>> {
+        val out = ArrayList<Triple<String, TrackGroup, Int>>()
+        for (g in player.currentTracks.groups) {
+            if (g.type == type) {
+                for (i in 0 until g.length) {
+                    if (g.isTrackSupported(i)) {
+                        val fmt = g.getTrackFormat(i)
+                        val lbl = fmt.label ?: fmt.language ?: "Piste ${i + 1}"
+                        out.add(Triple(lbl, g.mediaTrackGroup, i))
+                    }
+                }
+            }
+        }
+        return out
+    }
+    fun selectTrack(type: Int, group: TrackGroup?, index: Int) {
+        val b = player.trackSelectionParameters.buildUpon()
+        if (group == null) b.setTrackTypeDisabled(type, true)
+        else { b.setTrackTypeDisabled(type, false); b.setOverrideForType(TrackSelectionOverride(group, index)) }
+        player.trackSelectionParameters = b.build()
+    }
 
     // EPG qui suit la chaîne courante (depuis le guide en cache)
     LaunchedEffect(curCh.epgId, resumable) {
@@ -906,6 +949,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) zap(1)
             }
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksVer++ }
         }
         player.addListener(l)
         onDispose { player.removeListener(l) }
@@ -950,15 +994,56 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             if (prevOrientation != null) activity?.requestedOrientation = prevOrientation
         }
     }
-    BackHandler { onBack() }
+    BackHandler(enabled = showChanList || menu != "" || uiVisible) {
+        when {
+            showChanList -> showChanList = false
+            menu != "" -> menu = ""
+            else -> uiVisible = false
+        }
+    }
+    BackHandler(enabled = !(showChanList || menu != "" || uiVisible)) { onBack() }
     LaunchedEffect(hud) { if (hud.isNotEmpty()) { kotlinx.coroutines.delay(800); hud = "" } }
 
+    LaunchedEffect(Unit) { try { focusReq.requestFocus() } catch (_: Exception) {} }
     Box(
         Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(focusReq).focusable()
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) false
+                else when {
+                    showChanList && playlist != null -> when (e.key) {
+                        Key.DirectionUp -> { chanSel = (chanSel - 1).coerceAtLeast(0); true }
+                        Key.DirectionDown -> { chanSel = (chanSel + 1).coerceAtMost(playlist.size - 1); true }
+                        Key.DirectionCenter, Key.Enter -> { playlist.getOrNull(chanSel)?.let { playCh(it) }; true }
+                        Key.DirectionLeft, Key.Back -> { showChanList = false; true }
+                        else -> false
+                    }
+                    menu != "" -> when (e.key) {
+                        Key.DirectionUp, Key.Back -> { menu = ""; true }
+                        else -> false
+                    }
+                    else -> when (e.key) {
+                        Key.DirectionLeft -> {
+                            if (playlist != null && playlist.size > 1) {
+                                chanSel = playlist.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0)
+                                showChanList = true
+                            }
+                            true
+                        }
+                        Key.DirectionRight -> { zap(1); true }
+                        Key.DirectionCenter, Key.Enter, Key.DirectionDown -> { uiVisible = true; true }
+                        else -> false
+                    }
+                }
+            }
             .onSizeChanged { boxW = it.width; boxH = it.height }
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onTap = { playerViewRef?.let { pv -> if (pv.isControllerFullyVisible) pv.hideController() else pv.showController() } },
+                    onTap = {
+                        uiVisible = !uiVisible
+                        if (!uiVisible) menu = ""
+                        playerViewRef?.let { pv -> if (uiVisible) pv.showController() else pv.hideController() }
+                    },
                     onDoubleTap = { offset ->
                         val d = if (offset.x < boxW / 2f) -10000L else 10000L
                         player.seekTo((player.currentPosition + d).coerceAtLeast(0L))
@@ -994,38 +1079,6 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
                 .background(Color(0x99000000), RoundedCornerShape(8.dp))
         ) { Text("← Retour", color = Color.White) }
-        TextButton(
-            onClick = { resize = (resize + 1) % resizeModes.size },
-            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
-                .background(Color(0x99000000), RoundedCornerShape(8.dp))
-        ) { Text("⛶ ${resizeLabels[resize]}", color = Color.White) }
-        if (qualities != null && qualities.size > 1) {
-            TextButton(
-                onClick = { showQuality = true },
-                modifier = Modifier.align(Alignment.TopCenter).padding(8.dp)
-                    .background(Color(0x99000000), RoundedCornerShape(8.dp))
-            ) { Text("Qualité ▾", color = Color.White) }
-        }
-        if (showQuality && qualities != null) {
-            Box(Modifier.fillMaxSize().clickable { showQuality = false }.background(Color(0xAA000000)),
-                contentAlignment = Alignment.Center) {
-                Column(Modifier.width(260.dp).background(Color(0xFF161B22), RoundedCornerShape(12.dp)).padding(8.dp)) {
-                    Text("Choisir la version", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(8.dp))
-                    qualities.forEach { v ->
-                        val sel = v.url == curCh.url
-                        Text(qualityLabel(v), color = if (sel) Color(0xFF3B82F6) else Color.White, fontSize = 14.sp,
-                            modifier = Modifier.fillMaxWidth().clickable { showQuality = false; playCh(v) }.padding(12.dp))
-                    }
-                }
-            }
-        }
-        if (resumable) {
-            TextButton(
-                onClick = { player.seekTo(player.currentPosition + 85000) },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
-                    .background(Color(0x99000000), RoundedCornerShape(8.dp))
-            ) { Text("⏭ Intro", color = Color.White) }
-        }
         if (hud.isNotEmpty()) {
             Box(
                 Modifier.align(Alignment.Center)
@@ -1049,22 +1102,102 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 }
             }
         }
-        // Zapping chaîne précédente / suivante
-        if (playlist != null && playlist.size > 1) {
-            Row(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
+        // Liste des chaînes façon box TV (flèche gauche) : défile pendant que la lecture continue
+        if (showChanList && playlist != null) {
+            Column(
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(300.dp)
+                    .background(Color(0xF2121722)).padding(top = 10.dp, bottom = 10.dp)
             ) {
-                TextButton(
-                    onClick = { zap(-1) },
-                    modifier = Modifier.background(Color(0x99000000), RoundedCornerShape(8.dp))
-                ) { Text("⏮", color = Color.White, fontSize = 18.sp) }
-                Spacer(Modifier.width(12.dp))
-                TextButton(
-                    onClick = { zap(1) },
-                    modifier = Modifier.background(Color(0x99000000), RoundedCornerShape(8.dp))
-                ) { Text("⏭", color = Color.White, fontSize = 18.sp) }
+                Text(
+                    curCh.group.ifEmpty { "Chaînes" }, color = Color(0xFF8B98A9), fontSize = 12.sp,
+                    maxLines = 1, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+                val listState = rememberLazyListState()
+                LaunchedEffect(chanSel) { if (chanSel in playlist.indices) listState.animateScrollToItem(chanSel) }
+                LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+                    itemsIndexed(playlist) { i, c ->
+                        val isCur = c.url == curCh.url
+                        val isSel = i == chanSel
+                        Row(
+                            Modifier.fillMaxWidth().clickable { chanSel = i; playCh(c) }
+                                .background(if (isSel) Color(0x333B82F6) else Color.Transparent)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${i + 1}", color = Color(0xFF66738A), fontSize = 11.sp, modifier = Modifier.width(30.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(c.name, color = if (isCur) Color(0xFF3B82F6) else Color.White, fontSize = 13.sp, maxLines = 1)
+                                if (c.epgId.isNotEmpty()) {
+                                    val now = remember(c.epgId, c.srcIdx) { EpgStore.nowNext(c.srcIdx, c.epgId).first }
+                                    if (!now.isNullOrBlank())
+                                        Text(now, color = Color(0xFF8B98A9), fontSize = 10.sp, maxLines = 1)
+                                }
+                            }
+                            if (isCur) Text("▶", color = Color(0xFF3B82F6), fontSize = 11.sp)
+                        }
+                    }
+                }
             }
+        }
+        // Menu du bas (OK / flèche bas / toucher l'écran)
+        if (uiVisible) {
+            val tv = tracksVer
+            val subs = remember(tv) { trackList(C.TRACK_TYPE_TEXT) }
+            val auds = remember(tv) { trackList(C.TRACK_TYPE_AUDIO) }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                if (menu == "quality" && qualities != null)
+                    PlayerSubMenu(qualities.map { qualityLabel(it) }, qualities.indexOfFirst { it.url == curCh.url }) { i -> playCh(qualities[i]); menu = "" }
+                if (menu == "subs")
+                    PlayerSubMenu(listOf("Désactivés") + subs.map { it.first }, 0) { i ->
+                        if (i == 0) selectTrack(C.TRACK_TYPE_TEXT, null, 0)
+                        else { val t = subs[i - 1]; selectTrack(C.TRACK_TYPE_TEXT, t.second, t.third) }
+                        menu = ""
+                    }
+                if (menu == "audio")
+                    PlayerSubMenu(auds.map { it.first }, -1) { i -> val t = auds[i]; selectTrack(C.TRACK_TYPE_AUDIO, t.second, t.third); menu = "" }
+                Row(
+                    Modifier.fillMaxWidth().background(Color(0xE6121722))
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (playlist != null && playlist.size > 1) {
+                        PlayerBarBtn("☰ Chaînes") { chanSel = playlist.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0); showChanList = true; uiVisible = false }
+                        PlayerBarBtn("⏮") { zap(-1) }
+                        PlayerBarBtn("⏭") { zap(1) }
+                    }
+                    PlayerBarBtn("⛶ ${resizeLabels[resize]}") { resize = (resize + 1) % resizeModes.size }
+                    if (qualities != null && qualities.size > 1)
+                        PlayerBarBtn("Qualité") { menu = if (menu == "quality") "" else "quality" }
+                    val fav = curCh.url != null && curCh.url in favUrls
+                    PlayerBarBtn(if (fav) "★ Favori" else "☆ Favori") { onFav(curCh) }
+                    if (subs.isNotEmpty())
+                        PlayerBarBtn("Sous-titres") { menu = if (menu == "subs") "" else "subs" }
+                    if (auds.size > 1)
+                        PlayerBarBtn("Audio") { menu = if (menu == "audio") "" else "audio" }
+                    if (resumable)
+                        PlayerBarBtn("⏭ Intro") { player.seekTo(player.currentPosition + 85000) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PlayerBarBtn(label: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.padding(horizontal = 2.dp)) {
+        Text(label, color = Color.White, fontSize = 13.sp, maxLines = 1)
+    }
+}
+
+@Composable
+fun PlayerSubMenu(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Color(0xF2000000)).padding(vertical = 4.dp)) {
+        options.forEachIndexed { i, o ->
+            Text(
+                o, color = if (i == selected) Color(0xFF3B82F6) else Color.White, fontSize = 14.sp, maxLines = 1,
+                modifier = Modifier.fillMaxWidth().clickable { onPick(i) }.padding(horizontal = 18.dp, vertical = 10.dp)
+            )
         }
     }
 }

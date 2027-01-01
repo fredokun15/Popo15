@@ -1668,11 +1668,31 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 CircleBtn("⏩", 54) { player.seekTo(player.currentPosition + 10000) }
             }
         }
-        TextButton(
-            onClick = onBack,
-            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                .background(Color(0x99000000), RoundedCornerShape(8.dp))
-        ) { Text("← Retour", color = Color.White) }
+        if (uiVisible) {
+            val favTop = curCh.url != null && curCh.url in favUrls
+            Row(
+                Modifier.align(Alignment.TopStart).fillMaxWidth()
+                    .background(Color(0xB3000000)).padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircleBtn("←", 44) { onBack() }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(curCh.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    val sub = epg?.first
+                    if (!sub.isNullOrBlank()) Text(sub, color = Color(0xFFB9C2CE), fontSize = 13.sp, maxLines = 1)
+                }
+                if (curCh.url != null)
+                    Text(
+                        if (favTop) "♥" else "♡", color = if (favTop) Color(0xFFE53964) else Color.White, fontSize = 22.sp,
+                        modifier = Modifier.tvFocus(CircleShape).clickable { onFav(curCh) }.padding(8.dp)
+                    )
+                if (curCh.sourceName.isNotBlank())
+                    Box(
+                        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(14.dp)).background(Color(0x33FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) { Text(curCh.sourceName, color = Color.White, fontSize = 12.sp, maxLines = 1) }
+            }
+        }
         if (hud.isNotEmpty()) {
             Box(
                 Modifier.align(Alignment.Center)
@@ -1680,8 +1700,8 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) { Text(hud, color = Color.White, fontSize = 18.sp) }
         }
-        // EPG (programme en cours / suivant) + nom de la chaîne + playlist (éphémère)
-        if (nameFlash || epg?.first != null) Box(
+        // EPG (programme en cours / suivant) + nom de la chaîne + playlist (éphémère, quand les contrôles sont masqués)
+        if (!uiVisible && (nameFlash || epg?.first != null)) Box(
             Modifier.align(Alignment.BottomStart).padding(16.dp)
                 .background(Color(0x99000000), RoundedCornerShape(8.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1775,21 +1795,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             val tv = tracksVer
             val subs = remember(tv) { trackList(C.TRACK_TYPE_TEXT) }
             val auds = remember(tv) { trackList(C.TRACK_TYPE_AUDIO) }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                if (resumable && durMs > 0) {
-                    Column(Modifier.fillMaxWidth().background(Color(0xE6121722)).padding(horizontal = 12.dp, vertical = 2.dp)) {
-                        Slider(
-                            value = posMs.coerceIn(0L, durMs).toFloat(),
-                            onValueChange = { posMs = it.toLong() },
-                            onValueChangeFinished = { player.seekTo(posMs) },
-                            valueRange = 0f..durMs.toFloat()
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(fmtT(posMs), color = Color.White, fontSize = 11.sp)
-                            Text(fmtT(durMs), color = Color.White, fontSize = 11.sp)
-                        }
-                    }
-                }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC07090D))) {
                 if (menu == "quality" && qualities != null)
                     PlayerSubMenu(qualities.map { qualityLabel(it) }, qualities.indexOfFirst { it.url == curCh.url }) { i -> playCh(qualities[i]); menu = "" }
                 if (menu == "subs")
@@ -1800,30 +1806,49 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     }
                 if (menu == "audio")
                     PlayerSubMenu(auds.map { it.first }, -1) { i -> val t = auds[i]; selectTrack(C.TRACK_TYPE_AUDIO, t.second, t.third); menu = "" }
+                // Barre de progression (VOD) ou statut EN DIRECT (Live)
+                if (resumable && durMs > 0) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(fmtT(posMs), color = Color.White, fontSize = 11.sp)
+                        Slider(
+                            value = posMs.coerceIn(0L, durMs).toFloat(),
+                            onValueChange = { posMs = it.toLong() },
+                            onValueChangeFinished = { player.seekTo(posMs) },
+                            valueRange = 0f..durMs.toFloat(),
+                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                        )
+                        Text(fmtT(durMs), color = Color.White, fontSize = 11.sp)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFE53964)))
+                        Spacer(Modifier.width(6.dp))
+                        Text("EN DIRECT", color = Color.White, fontSize = 12.sp)
+                    }
+                }
+                // Barre d'outils : icône + libellé
                 Row(
-                    Modifier.fillMaxWidth().background(Color(0xE6121722))
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                        .horizontalScroll(rememberScrollState()),
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     curList?.let { l ->
                         if (l.size > 1) {
-                            PlayerBarBtn("☰ Chaînes") { chanSel = l.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0); showChanList = true; uiVisible = false }
-                            PlayerBarBtn("⏮") { zap(-1) }
-                            PlayerBarBtn("⏭") { zap(1) }
+                            PlayerTool("📺", "Chaînes") { chanSel = l.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0); showChanList = true; uiVisible = false }
+                            PlayerTool("⏮", "Préc.") { zap(-1) }
+                            PlayerTool("⏭", "Suiv.") { zap(1) }
                         }
                     }
-                    PlayerBarBtn("⛶ ${resizeLabels[resize]}") { resize = (resize + 1) % resizeModes.size }
+                    PlayerTool("⛶", resizeLabels[resize]) { resize = (resize + 1) % resizeModes.size }
                     if (qualities != null && qualities.size > 1)
-                        PlayerBarBtn("Qualité") { menu = if (menu == "quality") "" else "quality" }
-                    val fav = curCh.url != null && curCh.url in favUrls
-                    PlayerBarBtn(if (fav) "★ Favori" else "☆ Favori") { onFav(curCh) }
-                    if (subs.isNotEmpty())
-                        PlayerBarBtn("Sous-titres") { menu = if (menu == "subs") "" else "subs" }
+                        PlayerTool("🎚", "Qualité", menu == "quality") { menu = if (menu == "quality") "" else "quality" }
                     if (auds.size > 1)
-                        PlayerBarBtn("Audio") { menu = if (menu == "audio") "" else "audio" }
-                    if (resumable)
-                        PlayerBarBtn("⏭ Intro") { player.seekTo(player.currentPosition + 85000) }
+                        PlayerTool("🔊", "Audio", menu == "audio") { menu = if (menu == "audio") "" else "audio" }
+                    if (subs.isNotEmpty())
+                        PlayerTool("💬", "Sous-titres", menu == "subs") { menu = if (menu == "subs") "" else "subs" }
+                    if (resumable) {
+                        PlayerTool("↺", "Recommencer") { player.seekTo(0) }
+                        PlayerTool("⏭", "Intro") { player.seekTo(player.currentPosition + 85000) }
+                    }
                 }
             }
         }
@@ -1841,6 +1866,20 @@ fun isFranco(name: String): Boolean {
     val words = listOf("FRANCE", "FRANCAIS", "FRENCH", "BELGIQUE", "BELGE", "SUISSE", "QUEBEC")
     if (words.any { n.contains(it) }) return true
     return Regex("(^|[^A-Z])(FR|VF|VFF|VFQ|QC)([^A-Z]|$)").containsMatchIn(n)
+}
+
+@Composable
+fun PlayerTool(icon: String, label: String, active: Boolean = false, onClick: () -> Unit) {
+    Row(
+        Modifier.tvFocus(RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
+            .background(if (active) Color(0x333B82F6) else Color.Transparent)
+            .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(icon, fontSize = 17.sp)
+        Spacer(Modifier.width(7.dp))
+        Text(label, color = if (active) Color(0xFF3B82F6) else Color.White, fontSize = 13.sp, maxLines = 1)
+    }
 }
 
 @Composable

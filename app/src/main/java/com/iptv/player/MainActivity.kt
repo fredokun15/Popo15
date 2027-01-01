@@ -452,6 +452,9 @@ object Stalker {
         }
         return emptyList<Cat>() to list
     }
+    fun clearCache(ctx: Context) {
+        try { ctx.cacheDir.listFiles()?.forEach { if (it.name.startsWith("stk_")) it.delete() } } catch (_: Exception) {}
+    }
     fun createLink(cfg: Cfg, cmd: String, type: String = "itv"): String {
         if (cmd.isBlank()) return ""
         fun ask(t: Tok): String {
@@ -1044,6 +1047,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
         stalkerCatList = emptyMap(); loadedStalkerCats = emptySet()
+        if (forceRefresh && sources.any { it.kind == "stalker" }) Stalker.clearCache(ctx)
         val hasStalkerVodSeries = (sec == "vod" || sec == "series") && sources.any { it.kind == "stalker" }
         val cached = memCache[sec]
         if (cached != null && !forceRefresh && !hasStalkerVodSeries) { items = cached; loading = false; return }

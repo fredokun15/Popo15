@@ -12,11 +12,18 @@ import java.security.MessageDigest
 
 /* ---------------- Guide EPG complet (XMLTV, en cache) ---------------- */
 object EpgStore {
-    data class Prog(val start: Long, val stop: Long, val title: String)
+    data class Prog(val start: Long, val stop: Long, val title: String, val desc: String = "")
     private val loaded = HashMap<Int, Map<String, List<Prog>>>()
     private val busy = HashSet<Int>()
 
     fun isLoaded(src: Int) = loaded.containsKey(src)
+
+    private fun cur(src: Int, epgId: String): Prog? {
+        if (epgId.isBlank()) return null
+        val list = loaded[src]?.get(epgId) ?: return null
+        val now = System.currentTimeMillis()
+        return list.firstOrNull { it.start <= now && now < it.stop }
+    }
 
     fun nowNext(src: Int, epgId: String): Pair<String?, String?> {
         if (epgId.isBlank()) return null to null
@@ -30,6 +37,9 @@ object EpgStore {
         }
         return cur?.title to nxt?.title
     }
+
+    // Description du programme en cours (quand le guide la fournit)
+    fun nowDesc(src: Int, epgId: String): String? = cur(src, epgId)?.desc?.trim()?.ifBlank { null }
 
     suspend fun ensure(ctx: Context, cfg: Cfg, src: Int, force: Boolean) {
         if (!force && loaded.containsKey(src)) return
@@ -67,7 +77,9 @@ object EpgStore {
                 var ch: String? = null
                 var st = 0L; var sp = 0L
                 var inTitle = false
+                var inDesc = false
                 val title = StringBuilder()
+                val desc = StringBuilder()
                 var ev = p.eventType
                 while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
                     when (ev) {
@@ -76,17 +88,19 @@ object EpgStore {
                                 ch = p.getAttributeValue(null, "channel")
                                 st = parseTime(p.getAttributeValue(null, "start"))
                                 sp = parseTime(p.getAttributeValue(null, "stop"))
-                                title.setLength(0)
+                                title.setLength(0); desc.setLength(0)
                             }
                             "title" -> inTitle = true
+                            "desc" -> inDesc = true
                         }
-                        org.xmlpull.v1.XmlPullParser.TEXT -> if (inTitle) title.append(p.text)
+                        org.xmlpull.v1.XmlPullParser.TEXT -> { if (inTitle) title.append(p.text); if (inDesc) desc.append(p.text) }
                         org.xmlpull.v1.XmlPullParser.END_TAG -> when (p.name) {
                             "title" -> inTitle = false
+                            "desc" -> inDesc = false
                             "programme" -> {
                                 val id = ch
                                 if (id != null && sp > lo && st < hi) {
-                                    map.getOrPut(id) { ArrayList() }.add(Prog(st, sp, title.toString().trim()))
+                                    map.getOrPut(id) { ArrayList() }.add(Prog(st, sp, title.toString().trim(), desc.toString().trim()))
                                 }
                             }
                         }

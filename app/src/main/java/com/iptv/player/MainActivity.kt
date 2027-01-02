@@ -319,6 +319,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var discover by remember { mutableStateOf(false) }
     var catalogLoading by remember { mutableStateOf(false) }
     var qualityList by remember { mutableStateOf<List<Ch>?>(null) }
+    var playingPlot by remember { mutableStateOf("") }
     var vodGroup by remember { mutableStateOf<List<Ch>?>(null) }
     var showFavOnly by remember { mutableStateOf(false) }
     var recentsVer by remember { mutableIntStateOf(0) }
@@ -463,9 +464,10 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         items = items.filter { it.group != title }
         memCache[dataSec] = items
     }
-    fun openPlayer(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null) {
+    fun openPlayer(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null, plot: String = "") {
         playQueue = queue
         qualityList = qualities
+        playingPlot = plot
         if (ch.url != null) { pushRecent(ctx, section, ch.url, ch.name); recentsVer++ }
         playing = ch
     }
@@ -513,7 +515,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
         PlayerScreen(
             playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!),
-            playlist = playQueue, qualities = qualityList, liveCats = liveCatsForPlayer, favUrls = favCh,
+            playlist = playQueue, qualities = qualityList, liveCats = liveCatsForPlayer, favUrls = favCh, plot = playingPlot,
             urlFor = { c -> urlFor(c) },
             onFav = { c -> if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) } }
         ) { playing = null }
@@ -521,11 +523,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     }
     if (vodInfo != null) {
         val g = vodGroup
-        VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), onPlay = { val c = vodInfo!!; vodInfo = null; openPlayer(c, null, g) }, onBack = { vodInfo = null })
+        VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), onPlay = { plot -> val c = vodInfo!!; vodInfo = null; openPlayer(c, null, g, plot) }, onBack = { vodInfo = null })
         return
     }
     if (seriesData != null) {
-        SeriesScreen(seriesData!!, onPlay = { ep, eps -> openPlayer(ep, eps) }, onBack = { seriesData = null })
+        SeriesScreen(seriesData!!, onPlay = { ep, eps -> openPlayer(ep, eps, plot = seriesData?.plot ?: "") }, onBack = { seriesData = null })
         return
     }
     if (seriesLoading) {
@@ -1298,7 +1300,7 @@ fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
 }
 
 @Composable
-fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), urlFor: (Ch) -> String? = { it.url }, onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
+fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), plot: String = "", urlFor: (Ch) -> String? = { it.url }, onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
     var uiVisible by remember { mutableStateOf(true) }
@@ -1317,6 +1319,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     fun posKeyFor(u: String?): String? = if (resumable && u != null) "pos_" + u.hashCode() else null
     var curCh by remember { mutableStateOf(ch) }
     var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
+    var epgDesc by remember { mutableStateOf<String?>(null) }
     var nameFlash by remember { mutableStateOf(true) }
     val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
@@ -1390,10 +1393,11 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
 
     // EPG qui suit la chaîne courante (depuis le guide en cache)
     LaunchedEffect(curCh.epgId, resumable) {
-        epg = if (!resumable && curCh.epgId.isNotEmpty()) {
+        if (!resumable && curCh.epgId.isNotEmpty()) {
             withContext(Dispatchers.IO) { try { EpgStore.ensure(ctx, cfg, curCh.srcIdx, false) } catch (_: Exception) {} }
-            EpgStore.nowNext(curCh.srcIdx, curCh.epgId)
-        } else null
+            epg = EpgStore.nowNext(curCh.srcIdx, curCh.epgId)
+            epgDesc = EpgStore.nowDesc(curCh.srcIdx, curCh.epgId)
+        } else { epg = null; epgDesc = null }
     }
     // Affiche puis masque le nom de la chaîne à chaque changement
     LaunchedEffect(curCh.url, nameFlash) { if (nameFlash) { kotlinx.coroutines.delay(2800); nameFlash = false } }
@@ -1601,35 +1605,53 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         }
         if (uiVisible) {
             val favTop = curCh.url != null && curCh.url in favUrls
+            // Dégradé haut pour la lisibilité
+            Box(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(160.dp)
+                    .background(Brush.verticalGradient(0f to Color(0xCC000000), 1f to Color.Transparent))
+            )
+            // Infos + affiche + description, en haut à gauche
             Row(
-                Modifier.align(Alignment.TopStart).fillMaxWidth()
-                    .background(Color(0xB3000000)).padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                Modifier.align(Alignment.TopStart).fillMaxWidth(0.70f).padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                CircleBtn("←", 44) { onBack() }
+                CircleBtn("←", 40) { onBack() }
+                Spacer(Modifier.width(8.dp))
+                if (curCh.logo.isNotEmpty())
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x33000000))) {
+                        AsyncImage(model = curCh.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
                 Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(curCh.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Column {
+                    Text(curCh.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     val sub = epg?.first
-                    if (!sub.isNullOrBlank()) Text(sub, color = Color(0xFFB9C2CE), fontSize = 13.sp, maxLines = 1)
+                    if (!sub.isNullOrBlank()) Text(sub, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    else if (curCh.group.isNotEmpty()) Text(catLabel(curCh.group), color = Color(0xFFB9C2CE), fontSize = 12.sp, maxLines = 1)
+                    // Description du programme (EPG en live, synopsis en VOD/série) quand dispo
+                    val desc = if (plot.isNotBlank()) plot else epgDesc
+                    if (!desc.isNullOrBlank()) Text(desc, color = Color(0xFFCAD4E0), fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3, modifier = Modifier.padding(top = 4.dp))
                 }
-                // Résolution / qualité, en haut à droite, en transparence
+            }
+            // Pastilles résolution / FPS / audio + favori, en haut à droite
+            Row(Modifier.align(Alignment.TopEnd).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val _tick = posMs
-                val vs = player.videoSize
-                resShort(vs.width, vs.height)?.let { r ->
+                val vs = player.videoSize; val vf = player.videoFormat; val af = player.audioFormat
+                val badges = buildList {
+                    (if (vs.width > 0 && vs.height > 0) "${vs.width}x${vs.height}" else resShort(vf?.width ?: 0, vf?.height ?: 0))?.let { add(it) }
+                    vf?.frameRate?.takeIf { it > 0f }?.let { add("${it.toInt()} FPS") }
+                    af?.channelCount?.takeIf { it > 0 }?.let { add(channelsLabel(it).uppercase()) }
+                }
+                badges.forEach { b ->
                     Box(
-                        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x66000000)).padding(horizontal = 9.dp, vertical = 5.dp)
-                    ) { Text(r, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x4D000000))
+                            .border(1.dp, Color(0x59FFFFFF), RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) { Text(b, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                 }
                 if (curCh.url != null)
                     Text(
                         if (favTop) "♥" else "♡", color = if (favTop) Color(0xFFE53964) else Color.White, fontSize = 22.sp,
-                        modifier = Modifier.tvFocus(CircleShape).clickable { onFav(curCh) }.padding(8.dp)
+                        modifier = Modifier.padding(start = 8.dp).tvFocus(CircleShape).clickable { onFav(curCh) }.padding(6.dp)
                     )
-                if (curCh.sourceName.isNotBlank())
-                    Box(
-                        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(14.dp)).background(srcColor(curCh.srcIdx).copy(alpha = 0.85f)).padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) { Text(curCh.sourceName, color = Color.White, fontSize = 12.sp, maxLines = 1) }
             }
         }
         if (hud.isNotEmpty()) {
@@ -1772,6 +1794,8 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 }
                 // Barre de progression (VOD) ou statut EN DIRECT (Live)
                 if (resumable && durMs > 0) {
+                    val remMin = ((durMs - posMs).coerceAtLeast(0L) / 60000L)
+                    Text("Reste $remMin min", color = Color(0xFFD7E0EC), fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(fmtT(posMs), color = Color.White, fontSize = 11.sp)
                         Slider(
@@ -1948,7 +1972,8 @@ fun PlayerBarBtn(label: String, onClick: () -> Unit) {
 @Composable
 fun CircleBtn(label: String, sizeDp: Int, onClick: () -> Unit) {
     Box(
-        Modifier.size(sizeDp.dp).clip(CircleShape).background(Color(0x66000000)).clickable { onClick() },
+        Modifier.size(sizeDp.dp).clip(CircleShape).background(Color(0x40FFFFFF))
+            .border(1.dp, Color(0x33FFFFFF), CircleShape).tvFocus(CircleShape).clickable { onClick() },
         contentAlignment = Alignment.Center
     ) { Text(label, color = Color.White, fontSize = (sizeDp / 2).sp) }
 }
@@ -1972,7 +1997,7 @@ fun PlayerSubMenu(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
 }
 
 @Composable
-fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: () -> Unit, onBack: () -> Unit) {
+fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: (String) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     var info by remember { mutableStateOf<VodInfo?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -2011,7 +2036,7 @@ fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: () -> Unit, onBack: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Button(onClick = onPlay) { Text("▶ Lire") }
+                Button(onClick = { onPlay(info?.plot ?: "") }) { Text("▶ Lire") }
                 info?.trailer?.takeIf { it.isNotBlank() }?.let { tr ->
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = {

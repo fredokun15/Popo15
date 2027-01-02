@@ -51,7 +51,15 @@ object Api {
         if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < maxAge) {
             try { return f.readText() } catch (_: Exception) {}
         }
-        val data = httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=$action$extra")
+        val data = try {
+            val d = httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=$action$extra")
+            if (!d.trimStart().startsWith("[")) throw ApiException("Identifiant refusé, ou abonnement expiré.")
+            d
+        } catch (e: Exception) {
+            // Serveur en panne : on garde l'ancien catalogue plutôt qu'une page vide
+            if (f.exists()) try { return f.readText() } catch (_: Exception) {}
+            throw e
+        }
         try { f.writeText(data) } catch (_: Exception) {}
         return data
     }
@@ -62,7 +70,7 @@ object Api {
         for (i in 0 until cats.length()) {
             val o = cats.getJSONObject(i); cm[o.optString("category_id")] = o.optString("category_name")
         }
-        val arr = JSONArray(api(ctx, cfg, "get_live_streams", refresh = refresh))
+        val arr = JSONArray(api(ctx, cfg, "get_live_streams", refresh = refresh, maxAge = CONTENT_TTL))
         val list = ArrayList<Ch>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i); val id = o.optString("stream_id")

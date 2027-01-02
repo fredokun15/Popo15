@@ -30,7 +30,9 @@ data class Ch(
     val epgId: String = "",        // epg_channel_id (guide XMLTV)
     val rating: String = "",       // note (sur 10) pour films / séries
     val cmd: String = ""           // commande Stalker (à résoudre via create_link)
-)
+) {
+    val nk: String by lazy(LazyThreadSafetyMode.PUBLICATION) { normKey(name) }   // titre normalisé, calculé une seule fois
+}
 
 // Clé de regroupement : même contenu malgré les variantes de qualité / source
 private val RE_BRACKETS = Regex("\\[[^\\]]*\\]")
@@ -124,7 +126,7 @@ fun saveFavCh(c: Context, fav: Set<String>) {
 }
 fun loadFavCh(c: Context): Set<String> {
     val s = c.iptvPrefs().getString("favch", "") ?: ""
-    return s.split("\n").filter { it.isNotBlank() }.toSet()
+    return normalizeFavs(s.split("\n").filter { it.isNotBlank() }.toSet())
 }
 // Dossier de cache durable (filesDir, non vidé par Android sous pression de stockage)
 fun Context.catalogDir(): File = File(filesDir, "catalog").apply { if (!exists()) mkdirs() }
@@ -137,30 +139,75 @@ fun loadTmdbKey(c: Context): String = c.iptvPrefs().getString("tmdb_key", "") ?:
 fun saveSubScale(c: Context, s: Float) { c.iptvPrefs().edit().putFloat("sub_scale", s).apply() }
 fun loadSubScale(c: Context): Float = c.iptvPrefs().getFloat("sub_scale", 1f)
 
-// Clé stable par contenu : favoris et reprises survivent à un changement d'identifiants/URL
-fun favKey(ch: Ch): String = ch.streamId?.takeIf { it.isNotBlank() } ?: ch.seriesId?.takeIf { it.isNotBlank() } ?: normKey(ch.name)
-// Goûts pour la découverte : films aimés / pas pour moi (clé stable par contenu)
-fun tasteKey(ch: Ch): String = ch.streamId?.takeIf { it.isNotBlank() } ?: normKey(ch.name)
 fun loadTastes(c: Context): Pair<Set<String>, Set<String>> {
     val p = c.iptvPrefs()
     fun set(k: String) = (p.getString(k, "") ?: "").split("\n").filter { it.isNotBlank() }.toSet()
-    return set("taste_like") to set("taste_dislike")
+    return normalizeTastes(set("taste_like")) to normalizeTastes(set("taste_dislike"))
 }
 fun saveTastes(c: Context, liked: Set<String>, disliked: Set<String>) {
     c.iptvPrefs().edit()
         .putString("taste_like", liked.joinToString("\n"))
         .putString("taste_dislike", disliked.joinToString("\n")).apply()
 }
-// Lus récemment, par section : liste de "url\tnom", plus récent en tête
-fun pushRecent(c: Context, section: String, url: String, name: String) {
-    val cur = loadRecents(c, section).filter { it.first != url }
-    val list = (listOf(url to name) + cur).take(12)
-    c.iptvPrefs().edit()
-        .putString("recents_$section", list.joinToString("\n") { it.first + "\t" + it.second }).apply()
+// Lus récemment, par type (live / vod / series), plus récent en tête
+data class Recent(val url: String, val name: String, val logo: String = "", val cmd: String = "", val src: String = "")
+private fun flat(s: String) = s.replace('\t', ' ').replace('\n', ' ')
+private fun writeRecents(c: Context, section: String, l: List<Recent>) {
+    c.iptvPrefs().edit().putString("recents_$section",
+        l.joinToString("\n") { listOf(it.url, it.name, it.logo, it.cmd, it.src).joinToString("\t") { f -> flat(f) } }).apply()
 }
-fun loadRecents(c: Context, section: String): List<Pair<String, String>> {
+fun pushRecent(c: Context, section: String, ch: Ch, cfg: Cfg) {
+    val r = Recent(ch.url ?: return, ch.name, ch.logo, ch.cmd, srcTag(cfg))
+    writeRecents(c, section, (listOf(r) + loadRecents(c, section).filter { it.url != r.url }).take(12))
+}
+fun loadRecents(c: Context, section: String): List<Recent> {
     val s = c.iptvPrefs().getString("recents_$section", "") ?: ""
-    return s.split("\n").filter { it.contains("\t") }.map { val p = it.split("\t", limit = 2); p[0] to p[1] }
+    return s.split("\n").filter { it.contains("\t") }.map { l ->
+        val p = l.split("\t"); Recent(p[0], p[1], p.getOrElse(2) { "" }, p.getOrElse(3) { "" }, p.getOrElse(4) { "" })
+    }
+}
+// Élément relançable, rattaché à sa playlist d'origine (null si elle est supprimée ou désactivée)
+fun recentCh(r: Recent, sources: List<Cfg>): Ch? {
+    val i = sources.indexOfFirst { if (r.src.isNotEmpty()) srcTag(it) == r.src else r.url.contains(it.host) }
+    if (i < 0 || !sources[i].enabled) return null
+    if (sources[i].kind == "stalker" && r.cmd.isBlank()) return null   // ancien format, sans la commande de lecture
+    return Ch(r.name, r.logo, "", r.url, srcIdx = i, cmd = r.cmd)
+}
+
+/* ---------------- Séries suivies ---------------- */
+fun saveFollows(c: Context, l: List<Follow>) {
+    val arr = JSONArray()
+    l.forEach { f ->
+        arr.put(JSONObject().put("id", f.seriesId).put("src", f.src).put("name", f.name).put("cover", f.cover)
+            .put("last", f.lastKey).put("next", f.next).put("date", f.nextDate).put("status", f.status)
+            .put("checked", f.checkedAt).put("seen", f.seenAt))
+    }
+    c.iptvPrefs().edit().putString("follows", arr.toString()).apply()
+}
+fun loadFollows(c: Context): List<Follow> = try {
+    val arr = JSONArray(c.iptvPrefs().getString("follows", "[]"))
+    (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        Follow(o.optString("id"), o.optString("src"), o.optString("name"), o.optString("cover"), o.optString("last"),
+            o.optString("next"), o.optString("date"), o.optString("status"), o.optLong("checked"), o.optLong("seen"))
+    }
+} catch (_: Exception) { emptyList() }
+
+// Playlist éditée : favoris, reprises, récents et séries suivies sont reportés sur la nouvelle adresse
+fun migrateSource(c: Context, old: Cfg, new: Cfg) {
+    if (old.host == new.host && old.user == new.user && old.pass == new.pass && old.mac == new.mac) return
+    val p = c.iptvPrefs()
+    val to = srcTag(new); val from = srcTag(old)
+    saveFavCh(c, loadFavCh(c).map { remapKey(it, old, new) }.toSet())
+    listOf("live", "vod", "series", "home", "foot").forEach { s ->
+        writeRecents(c, s, loadRecents(c, s).map { it.copy(url = remapUrl(it.url, old, new), src = if (it.src == from) to else it.src) })
+    }
+    saveFollows(c, loadFollows(c).map { if (it.src == from) it.copy(src = to, lastKey = remapKey(it.lastKey, old, new)) else it })
+    val ed = p.edit()
+    p.all.forEach { (k, v) ->
+        if (k.startsWith("pos_") && v is Long) { val n = remapKey(k, old, new); if (n != k) { ed.putLong(n, v); ed.remove(k) } }
+    }
+    ed.apply()
 }
 fun loadSources(c: Context): List<Cfg> {
     val p = c.iptvPrefs()

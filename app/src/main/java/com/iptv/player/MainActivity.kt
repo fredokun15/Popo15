@@ -77,9 +77,14 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -135,6 +140,7 @@ fun App() {
             sources = sources,
             onAdd = { screen = "setup" },
             onDelete = { idx ->
+                clearSourceCache(ctx, sources[idx]); EpgStore.reset()
                 val ns = sources.toMutableList().also { it.removeAt(idx) }
                 saveSources(ctx, ns); sources = ns
                 if (ns.isEmpty()) screen = "setup"
@@ -150,12 +156,14 @@ fun App() {
                 saveSources(ctx, ns); sources = ns; reloadKey++
             },
             onReload = { idx ->
-                clearSourceCache(ctx, sources[idx]); reloadKey++
+                clearSourceCache(ctx, sources[idx]); EpgStore.reset(); reloadKey++
             },
             onEdit = { idx, newCfg ->
+                val old = sources[idx]
                 val ns = sources.toMutableList(); ns[idx] = newCfg
                 saveSources(ctx, ns); sources = ns
-                clearSourceCache(ctx, newCfg); reloadKey++
+                migrateSource(ctx, old, newCfg)
+                clearSourceCache(ctx, old); clearSourceCache(ctx, newCfg); EpgStore.reset(); reloadKey++
             },
             onBack = { screen = "main" }
         )
@@ -186,6 +194,7 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
     var loading by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    BackHandler(enabled = canCancel && !loading) { onCancel() }
 
     Column(
         Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding()
@@ -269,6 +278,7 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
     var renameText by remember { mutableStateOf("") }
     var editIdx by remember { mutableStateOf(-1) }
     var tmdbKey by remember { mutableStateOf(loadTmdbKey(ctx)) }
+    BackHandler { onBack() }
     Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding().padding(16.dp)) {
         TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF22E5FF)) }
         Text("Mes playlists", color = Color.White, fontSize = 22.sp)
@@ -293,7 +303,7 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
                         }
                     }
                     Text(s.host, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 20.dp))
-                    Row(Modifier.padding(start = 16.dp, top = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.padding(start = 16.dp, top = 2.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         TextButton(onClick = { editIdx = idx }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Éditer", color = Color(0xFF22E5FF), fontSize = 13.sp) }
                         TextButton(onClick = { renameIdx = idx; renameText = s.name }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Renommer", color = Color(0xFF22E5FF), fontSize = 13.sp) }
                         TextButton(onClick = { onToggle(idx) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (s.enabled) "Désactiver" else "Réactiver", color = Color(0xFFF5F547), fontSize = 13.sp) }
@@ -374,10 +384,22 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     val scope = rememberCoroutineScope()
     val memCache = remember(reloadKey) { mutableStateMapOf<String, List<Ch>>() }   // vidé quand une playlist change
     var section by remember { mutableStateOf("home") }
-    var items by remember { mutableStateOf(listOf<Ch>()) }
+    // Chaque section a ses propres données : rien ne peut se mélanger d'un onglet à l'autre
+    val curSec = when (section) { "home" -> "vod"; "foot" -> "live"; else -> section }
+    val busySecs = remember(reloadKey) { mutableStateMapOf<String, Boolean>() }
+    val doneSecs = remember(reloadKey) { mutableStateMapOf<String, Boolean>() }
+    val secErrors = remember(reloadKey) { mutableStateMapOf<String, String>() }
+    val secJobs = remember(reloadKey) { HashMap<String, Job>() }
+    val xtCats = remember(reloadKey) { mutableStateMapOf<String, Map<Int, List<Cat>>>() }
+    val stCats = remember(reloadKey) { mutableStateMapOf<String, Map<Int, List<Pair<String, String>>>>() }
+    val items: List<Ch> = memCache[curSec] ?: emptyList()
+    val catalogLoading = busySecs[curSec] == true
+    val loading = memCache[curSec] == null && doneSecs[curSec] != true
+    val loadError = secErrors[curSec]
+    val xtreamCats = xtCats[curSec] ?: emptyMap()
+    val stalkerCatList = stCats[curSec] ?: emptyMap()
     var selCat by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf<Ch?>(null) }
     var vodInfo by remember { mutableStateOf<Ch?>(null) }
     var seriesData by remember { mutableStateOf<SeriesData?>(null) }
@@ -387,11 +409,8 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     var previewCh by remember { mutableStateOf<Ch?>(null) }
     var previewGroup by remember { mutableStateOf<List<Ch>?>(null) }
     var srcFilter by remember { mutableStateOf(-1) } // -1 = toutes les playlists
-    var loadGen by remember { mutableIntStateOf(0) }
-    // Listes de catégories connues par source (pour la barre latérale et la réactivation)
-    var stalkerCatList by remember { mutableStateOf<Map<Int, List<Pair<String, String>>>>(emptyMap()) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var xtreamCats by remember { mutableStateOf<Map<Int, List<Cat>>>(emptyMap()) }
+    var seriesCh by remember { mutableStateOf<Ch?>(null) }      // série ouverte (pour le suivi)
+    var follows by remember { mutableStateOf(loadFollows(ctx)) }
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
@@ -401,7 +420,6 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     var likedKeys by remember { mutableStateOf(initTastes.first) }
     var dislikedKeys by remember { mutableStateOf(initTastes.second) }
     var discover by remember { mutableStateOf(false) }
-    var catalogLoading by remember { mutableStateOf(false) }
     var trendMovies by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
     var trendTv by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
     var searchByActor by remember { mutableStateOf(false) }
@@ -431,158 +449,178 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         }
     }
 
-    fun loadSection(sec: String, forceRefresh: Boolean = false) {
-        seriesData = null; selCat = ""; search = ""; previewCh = null
-        showSearch = false; searchByActor = false; actorTitles = emptySet()   // la recherche ne traîne pas d'une page à l'autre
-        stalkerCatList = emptyMap(); xtreamCats = emptyMap(); loadError = null
-        if (forceRefresh && sources.any { it.kind == "stalker" }) Stalker.clearCache(ctx)
-        // On invalide TOUT chargement en cours, même si on retombe sur une page en cache :
-        // sinon l'ancien chargement continue et écrase le contenu affiché (catégories mélangées).
-        loadGen++
-        val gen = loadGen
-        val dataSec = if (sec == "home") "vod" else sec   // Accueil s'appuie sur les films (cache partagé)
-        val cached = memCache[dataSec]
-        if (cached != null && !forceRefresh) { items = cached; loading = false; catalogLoading = false; return }
-        loading = true
-        catalogLoading = true
-        items = emptyList()
-        // Catégories masquées de cette section : on ne les charge pas en mémoire (elles restent sur le disque)
-        val hidden = if (dataSec == "vod" || dataSec == "series") loadHidden(ctx, dataSec) else emptySet()
-        scope.launch {
-            val res = arrayOfNulls<List<Ch>>(sources.size)
-            val errors = ArrayList<String>()
-            var shown = false
-            fun rebuild(): List<Ch> { val acc = ArrayList<Ch>(); res.forEach { it?.let { l -> acc.addAll(l) } }; return acc }
-            fun clearLoad() { if (!shown) { loading = false; shown = true } }
-            val jobs = sources.mapIndexed { idx, src ->
-                launch {
-                    if (!src.enabled) { res[idx] = emptyList(); clearLoad(); return@launch }   // playlist désactivée : ignorée
-                    val sname = src.name.ifEmpty { "Source ${idx + 1}" }
-                    fun tag(l: List<Ch>) = l.map { it.copy(srcIdx = idx, sourceName = sname) }
-                    if (dataSec == "vod" || dataSec == "series") {
+    suspend fun fetchSection(sec: String, force: Boolean): List<String> = coroutineScope {
+        val res = arrayOfNulls<List<Ch>>(sources.size)
+        val errors = ArrayList<String>()
+        val hiddenAtStart = loadHidden(ctx, sec)
+        var lastPublish = 0L
+        // Affichage progressif, au plus une fois par seconde pour ne pas saccader
+        fun publish(final: Boolean) {
+            val now = System.currentTimeMillis()
+            if (!final && memCache[sec] != null && now - lastPublish < 1000) return
+            val merged = ArrayList<Ch>(); res.forEach { l -> if (l != null) merged.addAll(l) }
+            val shown = memCache[sec]
+            if (final) {
+                if (merged.isEmpty() && errors.isNotEmpty() && !shown.isNullOrEmpty()) return   // panne : on garde l'affichage
+            } else if (merged.isEmpty() || merged.size < (shown?.size ?: 0)) return
+            lastPublish = now
+            memCache[sec] = if (sec == "live") merged else { val h = loadHidden(ctx, sec); merged.filter { it.group !in h } }
+        }
+        sources.mapIndexed { idx, src ->
+            launch {
+                if (!src.enabled) return@launch   // playlist désactivée : ignorée
+                val sname = src.name.ifEmpty { "Source ${idx + 1}" }
+                // Le titre normalisé est calculé ici, en arrière-plan, plutôt qu'à l'affichage
+                fun tag(l: List<Ch>) = l.map { c -> c.copy(srcIdx = idx, sourceName = sname).also { it.nk } }
+                try {
+                    if (sec == "live") {
+                        res[idx] = withContext(Dispatchers.IO) {
+                            tag(if (src.kind == "stalker") Stalker.loadLive(ctx, src, force).second else Api.loadLive(ctx, src, force).second)
+                        }
+                        publish(false)
+                    } else {
                         val acc = ArrayList<Ch>()
+                        val loaders: List<() -> List<Ch>>
                         if (src.kind == "stalker") {
-                            val cats = withContext(Dispatchers.IO) { try { Stalker.categories(ctx, src, dataSec) } catch (e: Exception) { errors.add(e.message ?: "Portail Stalker indisponible."); emptyList() } }
-                            if (gen != loadGen) return@launch
-                            stalkerCatList = stalkerCatList + (idx to cats)   // catégories visibles dans le menu tout de suite
-                            res[idx] = emptyList(); items = rebuild(); clearLoad()
-                            for (batch in cats.filter { it.second !in hidden }.chunked(4)) {   // catégories chargées en parallèle, par lots
-                                if (gen != loadGen) return@launch
-                                val lists = batch.map { (cid, ctitle) ->
-                                    async(Dispatchers.IO) { try { if (dataSec == "vod") Stalker.loadVodCategory(ctx, src, cid, ctitle) else Stalker.loadSeriesCategory(ctx, src, cid, ctitle) } catch (_: Exception) { emptyList() } }
-                                }.awaitAll()
-                                lists.forEach { acc.addAll(it) }
-                                if (gen == loadGen) { res[idx] = tag(acc); val merged = rebuild(); items = merged; memCache[dataSec] = merged; clearLoad() }
+                            val cats = withContext(Dispatchers.IO) { Stalker.categories(ctx, src, sec, force) }
+                            stCats[sec] = (stCats[sec] ?: emptyMap()) + (idx to cats)
+                            loaders = cats.filter { it.second !in hiddenAtStart }.map { (id, t) ->
+                                { if (sec == "vod") Stalker.loadVodCategory(ctx, src, id, t, force) else Stalker.loadSeriesCategory(ctx, src, id, t, force) }
                             }
                         } else {
-                            val cats = withContext(Dispatchers.IO) { try { Api.categoryList(ctx, src, dataSec, forceRefresh) } catch (e: Exception) { errors.add((e as? ApiException)?.message ?: e.message ?: "Chargement impossible."); emptyList() } }
-                            if (gen != loadGen) return@launch
-                            xtreamCats = xtreamCats + (idx to cats)   // catégories visibles dans le menu tout de suite
-                            res[idx] = emptyList(); items = rebuild(); clearLoad()
-                            for (batch in cats.filter { it.name !in hidden }.chunked(6)) {   // catégories chargées en parallèle, par lots
-                                if (gen != loadGen) return@launch
-                                val lists = batch.map { cat ->
-                                    async(Dispatchers.IO) { try { Api.streamsFor(ctx, src, dataSec, cat, forceRefresh) } catch (_: Exception) { emptyList() } }
-                                }.awaitAll()
-                                lists.forEach { acc.addAll(it) }
-                                if (gen == loadGen) { res[idx] = tag(acc); val merged = rebuild(); items = merged; memCache[dataSec] = merged; clearLoad() }
-                            }
+                            val cats = withContext(Dispatchers.IO) { Api.categoryList(ctx, src, sec, force) }
+                            xtCats[sec] = (xtCats[sec] ?: emptyMap()) + (idx to cats)
+                            loaders = cats.filter { it.name !in hiddenAtStart }.map { c -> { Api.streamsFor(ctx, src, sec, c, force) } }
                         }
-                    } else {
-                        val finalList = withContext(Dispatchers.IO) {
-                            try {
-                                if (src.kind == "stalker") Stalker.loadLive(ctx, src).second
-                                else Api.loadLive(ctx, src, forceRefresh).second
-                            } catch (e: Exception) { errors.add((e as? ApiException)?.message ?: e.message ?: "Chargement impossible."); emptyList() }
+                        for (batch in loaders.chunked(if (src.kind == "stalker") 4 else 6)) {
+                            batch.map { l -> async(Dispatchers.IO) { try { tag(l()) } catch (_: Exception) { emptyList() } } }
+                                .awaitAll().forEach { acc.addAll(it) }
+                            res[idx] = acc.toList()
+                            publish(false)
                         }
-                        if (gen == loadGen) { res[idx] = tag(finalList); items = rebuild(); clearLoad() }
                     }
+                } catch (e: CancellationException) { throw e
+                } catch (e: Exception) { errors.add("$sname : ${e.message ?: "chargement impossible"}") }
+            }
+        }.joinAll()
+        publish(true)
+        errors.distinct()
+    }
+    // Réactive une catégorie masquée : ne charge que celle-là, depuis le disque
+    fun loadOneCat(sec: String, title: String) {
+        if (title.isEmpty() || memCache[sec]?.any { it.group == title } == true) return
+        sources.forEachIndexed { idx, src ->
+            if (!src.enabled) return@forEachIndexed
+            val sname = src.name.ifEmpty { "Source ${idx + 1}" }
+            val st = stCats[sec]?.get(idx)?.firstOrNull { it.second == title }
+            val xt = xtCats[sec]?.get(idx)?.firstOrNull { it.name == title }
+            if (st == null && xt == null) return@forEachIndexed
+            scope.launch {
+                val add = withContext(Dispatchers.IO) {
+                    try {
+                        (if (xt != null) Api.streamsFor(ctx, src, sec, xt, false)
+                         else if (sec == "vod") Stalker.loadVodCategory(ctx, src, st!!.first, title)
+                         else Stalker.loadSeriesCategory(ctx, src, st!!.first, title))
+                            .map { c -> c.copy(srcIdx = idx, sourceName = sname).also { it.nk } }
+                    } catch (_: Exception) { emptyList() }
                 }
-            }
-            jobs.forEach { it.join() }
-            if (gen == loadGen) {
-                loading = false
-                catalogLoading = false
-                val built = rebuild()
-                if (built.isEmpty() && errors.isNotEmpty()) loadError = errors.distinct().joinToString(" · ")
-                memCache[dataSec] = built
+                val cur = memCache[sec] ?: emptyList()
+                if (title !in loadHidden(ctx, sec) && cur.none { it.group == title && it.srcIdx == idx }) memCache[sec] = cur + add
             }
         }
     }
-    // Réactive une catégorie masquée : charge seulement celle-là (depuis le cache disque), si pas déjà en mémoire
-    fun loadOneCat(title: String) {
-        if (title.isEmpty() || items.any { it.group == title }) return
-        val dataSec = if (section == "home") "vod" else section
-        stalkerCatList.forEach { (idx, cats) ->
-            val pair = cats.firstOrNull { it.second == title } ?: return@forEach
-            val src = sources.getOrNull(idx) ?: return@forEach
-            val sname = src.name.ifEmpty { "Source ${idx + 1}" }
-            scope.launch {
-                try {
-                    withContext(Dispatchers.IO) {
-                        val prog: (List<Ch>) -> Unit = { raw ->
-                            scope.launch(Dispatchers.Main) {
-                                val have = items.mapNotNull { it.url ?: it.seriesId }.toHashSet()
-                                val add = raw.filter { (it.url ?: it.seriesId) !in have }.map { it.copy(srcIdx = idx, sourceName = sname) }
-                                if (add.isNotEmpty()) { items = items + add; memCache[dataSec] = items }
-                            }
-                        }
-                        if (dataSec == "series") Stalker.loadSeriesCategory(ctx, src, pair.first, title, prog)
-                        else Stalker.loadVodCategory(ctx, src, pair.first, title, prog)
-                    }
-                } catch (_: Exception) {}
-            }
+    // Charge une section si besoin. Changer d'onglet n'interrompt plus le chargement : il se termine en fond.
+    fun ensureSection(sec: String, force: Boolean = false) {
+        if (!force && (doneSecs[sec] == true || busySecs[sec] == true)) return
+        secJobs[sec]?.cancel()
+        busySecs[sec] = true
+        secErrors.remove(sec)
+        val hiddenBefore = loadHidden(ctx, sec)
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            val errs = fetchSection(sec, force)
+            if (secJobs[sec] !== job) return@launch
+            if (memCache[sec].isNullOrEmpty() && errs.isNotEmpty()) secErrors[sec] = errs.joinToString(" · ")
+            doneSecs[sec] = true; busySecs[sec] = false
+            if (sec != "live") (hiddenBefore - loadHidden(ctx, sec)).forEach { loadOneCat(sec, it) }
         }
-        xtreamCats.forEach { (idx, cats) ->
-            val cat = cats.firstOrNull { it.name == title } ?: return@forEach
-            val src = sources.getOrNull(idx) ?: return@forEach
-            if (src.kind == "stalker") return@forEach
-            val sname = src.name.ifEmpty { "Source ${idx + 1}" }
-            scope.launch {
-                try {
-                    val raw = withContext(Dispatchers.IO) { Api.streamsFor(ctx, src, dataSec, cat, false) }
-                    val have = items.mapNotNull { it.url ?: it.seriesId }.toHashSet()
-                    val add = raw.filter { (it.url ?: it.seriesId) !in have }.map { it.copy(srcIdx = idx, sourceName = sname) }
-                    if (add.isNotEmpty()) { items = items + add; memCache[dataSec] = items }
-                } catch (_: Exception) {}
-            }
+        secJobs[sec] = job
+        job.start()
+    }
+    // Après un réglage groupé (tout afficher, francophones…) : relit le disque avec les nouveaux choix
+    fun reloadVisible(sec: String) {
+        secJobs[sec]?.cancel(); busySecs[sec] = false; doneSecs[sec] = false
+        ensureSection(sec)
+    }
+    fun openSection(force: Boolean = false) {
+        seriesData = null; selCat = ""; search = ""; previewCh = null
+        showSearch = false; searchByActor = false; actorTitles = emptySet()   // la recherche ne traîne pas d'une page à l'autre
+        if (section == "home" && force) listOf("vod", "series", "live").forEach { ensureSection(it, true) }
+        else ensureSection(curSec, force)
+    }
+    // Masque des catégories : retire leurs titres de la mémoire (ils restent sur le disque)
+    fun dropCats(sec: String, titles: Set<String>) {
+        memCache[sec]?.let { l -> memCache[sec] = l.filter { it.group !in titles } }
+    }
+    fun updateFollow(f: Follow) {
+        follows = (listOf(f) + follows.filter { it.seriesId != f.seriesId || it.src != f.src }).take(60); saveFollows(ctx, follows)
+    }
+    fun followOf(c: Ch?): Follow? = c?.let { x -> follows.firstOrNull { it.seriesId == x.seriesId && it.src == srcTag(srcOf(x)) } }
+    fun fetchSeries(ch: Ch): SeriesData {
+        val src = srcOf(ch)
+        return if (src.kind == "stalker") Stalker.seriesInfo(ctx, src, ch.seriesId!!, ch.name, ch.logo)
+        else Api.seriesInfo(src, ch.seriesId!!, ch.name, ch.rating)
+    }
+    // Lecture lancée (ou épisode enchaîné) : historique + suivi de la série
+    fun onPlayed(ch: Ch) {
+        if (ch.url == null) return
+        pushRecent(ctx, kindOf(ch), ch, srcOf(ch)); recentsVer++
+        val sc = seriesCh; val d = seriesData
+        if (kindOf(ch) == "series" && sc != null && d != null) {
+            val key = favKey(ch)
+            val base = followOf(sc) ?: Follow(sc.seriesId!!, srcTag(srcOf(sc)), sc.name, d.cover.ifEmpty { sc.logo })
+            updateFollow(base.copy(lastKey = key, next = nextEpisode(d, key), seenAt = System.currentTimeMillis()))
         }
     }
-    // Masque une catégorie : retire ses titres de la mémoire (elle reste sur le disque, réactivable d'un coup)
-    fun dropCat(title: String) {
-        val dataSec = if (section == "home") "vod" else section
-        items = items.filter { it.group != title }
-        memCache[dataSec] = items
+    fun toggleFollow() {
+        val sc = seriesCh ?: return; val d = seriesData ?: return
+        val f = followOf(sc)
+        if (f != null) { follows = follows - f; saveFollows(ctx, follows) }
+        else updateFollow(Follow(sc.seriesId!!, srcTag(srcOf(sc)), sc.name, d.cover.ifEmpty { sc.logo }, next = nextEpisode(d, ""), seenAt = System.currentTimeMillis()))
+    }
+    fun toggleFav(c: Ch) {
+        if (c.url == null) return
+        val k = favKey(c); favCh = if (k in favCh) favCh - k else favCh + k; saveFavCh(ctx, favCh)
     }
     fun openPlayer(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null, plot: String = "") {
         playQueue = queue
         qualityList = qualities
         playingPlot = plot
-        if (ch.url != null) { pushRecent(ctx, section, ch.url, ch.name); recentsVer++ }
+        onPlayed(ch)
         playing = ch
     }
     fun onItem(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null) {
         when {
             ch.seriesId != null -> {
                 seriesLoading = true
+                seriesCh = ch
                 scope.launch {
-                    try {
-                        val src = srcOf(ch)
-                        seriesData = withContext(Dispatchers.IO) {
-                            if (src.kind == "stalker") Stalker.seriesInfo(ctx, src, ch.seriesId!!, ch.name, ch.logo)
-                            else Api.seriesInfo(src, ch.seriesId!!, ch.name, ch.rating)
-                        }
-                    } catch (_: Exception) { seriesData = SeriesData(ch.name, "", ch.rating, "", ch.logo, "", "", emptyList(), emptyMap()) }
+                    val d = withContext(Dispatchers.IO) { try { fetchSeries(ch) } catch (_: Exception) { null } }
+                    seriesData = d ?: SeriesData(ch.name, "", ch.rating, "", ch.logo, "", "", emptyList(), emptyMap())
+                    val f = followOf(ch)
+                    if (d != null && f != null && d.seasons.isNotEmpty()) {
+                        follows = follows.map { if (it === f) f.copy(next = nextEpisode(d, f.lastKey)) else it }; saveFollows(ctx, follows)
+                    }
                     seriesLoading = false
                 }
             }
-            section == "vod" -> { vodInfo = ch; vodGroup = qualities }
+            kindOf(ch) == "vod" -> { vodInfo = ch; vodGroup = qualities }
             else -> openPlayer(ch, queue, qualities)
         }
     }
     fun trendMatch(t: TrendItem, tv: Boolean): Ch? {
         val k = normKey(t.title)
-        return items.firstOrNull { (if (tv) it.seriesId != null else it.url != null) && normKey(it.name) == k }
+        return memCache[if (tv) "series" else "vod"]?.firstOrNull { it.nk == k }
     }
     fun openTrend(t: TrendItem, tv: Boolean) {
         val m = trendMatch(t, tv)
@@ -608,12 +646,17 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         } else { actorTitles = emptySet(); actorSearching = false }
     }
     var pendingCat by remember { mutableStateOf("") }
-    LaunchedEffect(section, reloadKey) { loadSection(section); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
+    LaunchedEffect(section, reloadKey) { openSection(); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
     LaunchedEffect(selCat, section) {
-        if (selCat.isNotEmpty() && (section == "vod" || section == "series")) loadOneCat(selCat)
+        if (selCat.isNotEmpty() && (section == "vod" || section == "series")) loadOneCat(section, selCat)
     }
-    LaunchedEffect(items, section) {
-        if (section == "live" && items.isNotEmpty()) {
+    // Accueil : une fois les films prêts, séries et chaînes se chargent en fond (catégories + suivi)
+    LaunchedEffect(section, doneSecs["vod"], doneSecs["series"]) {
+        if (section == "home" && doneSecs["vod"] == true) { if (doneSecs["series"] != true) ensureSection("series") else ensureSection("live") }
+    }
+    // Guide TV : une fois toutes les chaînes reçues
+    LaunchedEffect(section, doneSecs["live"]) {
+        if (section == "live" && doneSecs["live"] == true) {
             val srcs = items.map { it.srcIdx }.distinct()
             withContext(Dispatchers.IO) {
                 srcs.forEach { i -> try { EpgStore.ensure(ctx, sources.getOrElse(i) { sources.first() }, i, false) } catch (_: Exception) {} }
@@ -621,20 +664,52 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             epgReady++
         }
     }
+    // Anciens favoris et goûts : rattachés au bon contenu dès que le catalogue est là
+    LaunchedEffect(doneSecs["live"]) {
+        if (doneSecs["live"] == true) { val n = upgradeFavs(favCh, memCache["live"] ?: emptyList()); if (n != favCh) { favCh = n; saveFavCh(ctx, n) } }
+    }
+    LaunchedEffect(doneSecs["vod"]) {
+        if (doneSecs["vod"] == true) {
+            val films = memCache["vod"] ?: emptyList()
+            val l = upgradeTastes(likedKeys, films); val d = upgradeTastes(dislikedKeys, films)
+            if (l != likedKeys || d != dislikedKeys) { likedKeys = l; dislikedKeys = d; saveTastes(ctx, l, d) }
+        }
+    }
+    // Séries suivies : une fois par jour, nouveaux épisodes dans la playlist + prochaine diffusion
+    LaunchedEffect(section, follows.size) {
+        if (section != "home") return@LaunchedEffect
+        val day = 24L * 3600 * 1000
+        for (f in follows.filter { System.currentTimeMillis() - it.checkedAt > day }) {
+            val i = sources.indexOfFirst { srcTag(it) == f.src && it.enabled }
+            if (i < 0) continue
+            val (d, t) = withContext(Dispatchers.IO) {
+                val d = try { fetchSeries(Ch(f.name, f.cover, "", null, seriesId = f.seriesId, srcIdx = i)) } catch (_: Exception) { null }
+                d to (try { Tv.lookup(f.name) } catch (_: Exception) { null })
+            }
+            follows = follows.map { c ->
+                if (c.seriesId != f.seriesId || c.src != f.src) c
+                else c.copy(next = if (d != null && d.seasons.isNotEmpty()) nextEpisode(d, c.lastKey) else c.next,
+                    nextDate = t?.nextDate ?: c.nextDate, status = t?.status ?: c.status,
+                    checkedAt = if (d != null || t != null) System.currentTimeMillis() else c.checkedAt)
+            }
+            saveFollows(ctx, follows)
+        }
+    }
 
     if (playing != null) {
         val liveCatsForPlayer = remember(items, hiddenCats, section) {
-            if (section != "live") null
+            if (curSec != "live") null
             else items.filter { it.group.isNotEmpty() && it.group !in hiddenCats }
                 .groupBy { it.group }
-                .map { (cat, chs) -> cat to chs.groupBy { normKey(it.name) }.map { it.value[0] } }
+                .map { (cat, chs) -> cat to chs.groupBy { it.nk }.map { it.value[0] } }
                 .sortedBy { it.first.lowercase() }
         }
         PlayerScreen(
-            playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!),
+            playing!!, resumable = kindOf(playing!!) != "live", cfg = srcOf(playing!!),
             playlist = playQueue, qualities = qualityList, liveCats = liveCatsForPlayer, favUrls = favCh, plot = playingPlot,
             urlFor = { c -> urlFor(c) },
-            onFav = { c -> if (c.url != null) { val k = favKey(c); favCh = if (k in favCh) favCh - k else favCh + k; saveFavCh(ctx, favCh) } }
+            onFav = { c -> toggleFav(c) },
+            onNext = { c -> if (kindOf(c) == "series") onPlayed(c) }
         ) { playing = null }
         return
     }
@@ -644,7 +719,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         return
     }
     if (seriesData != null) {
-        SeriesScreen(seriesData!!, onPlay = { ep, eps -> openPlayer(ep, eps, plot = seriesData?.plot ?: "") }, onBack = { seriesData = null })
+        SeriesScreen(seriesData!!, lastKey = followOf(seriesCh)?.lastKey ?: "", followed = followOf(seriesCh) != null, onFollow = { toggleFollow() }, onPlay = { ep, eps -> openPlayer(ep, eps, plot = seriesData?.plot ?: "") }, onBack = { seriesData = null })
         return
     }
     if (seriesLoading) {
@@ -656,7 +731,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         val candidates = remember(items.isNotEmpty()) {
             if (items.isEmpty()) emptyList()
             else items.filter { (it.url != null || it.seriesId != null) && it.group.isNotEmpty() && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys }
-                .groupBy { normKey(it.name) }.map { it.value[0] }.shuffled()
+                .groupBy { it.nk }.map { it.value[0] }.shuffled()
         }
         DiscoverScreen(
             candidates,
@@ -690,7 +765,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             Spacer(Modifier.width(6.dp))
             if (section == "vod" || section == "series") NavIcon("✨") { discover = true }
             if (section != "foot" && section != "home") NavIcon("🔍") { showSearch = !showSearch; if (!showSearch) search = "" }
-            NavIcon("↻") { loadSection(section, forceRefresh = true) }
+            NavIcon("↻") { openSection(force = true) }
             NavIcon("≡") { onManageSources() }
         }
         if (showSearch && section != "foot" && section != "home") {
@@ -727,9 +802,9 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
 
         if (loadError != null && items.isEmpty() && (section == "live" || section == "vod" || section == "series")) {
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(loadError!!, color = Color(0xFFFF8A80), fontSize = 14.sp)
+                Text(loadError, color = Color(0xFFFF8A80), fontSize = 14.sp)
                 Spacer(Modifier.height(14.dp))
-                PillButton("Réessayer", filled = true) { loadSection(section, forceRefresh = true) }
+                PillButton("Réessayer", filled = true) { openSection(force = true) }
             }
             return@Column
         }
@@ -737,43 +812,35 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         if (section == "foot") { FootballContent(items) { openPlayer(it) }; return@Column }
 
         // Index des titres du catalogue (calculé une seule fois) : recherche instantanée pour la rangée Tendances
-        val movieKeys = remember(items) { items.asSequence().filter { it.url != null }.map { normKey(it.name) }.toHashSet() }
-        val tvKeys = remember(items) { items.asSequence().filter { it.seriesId != null }.map { normKey(it.name) }.toHashSet() }
+        val movieKeys = remember(items) { items.asSequence().filter { it.url != null }.map { it.nk }.toHashSet() }
+        val tvKeys = remember(items) { items.asSequence().filter { it.seriesId != null }.map { it.nk }.toHashSet() }
 
         if (section == "home") {
-            val homeRecents = remember(recentsVer, items) {
-                (loadRecents(ctx, "vod") + loadRecents(ctx, "series") + loadRecents(ctx, "live")).distinctBy { it.first }
+            val moviesL = items
+            val seriesL = memCache["series"] ?: emptyList()
+            val liveL = memCache["live"] ?: emptyList()
+            val tvHomeKeys = remember(seriesL) { seriesL.mapTo(HashSet()) { it.nk } }
+            val homeRecents = remember(recentsVer) {
+                listOf("vod", "series", "live", "home").flatMap { loadRecents(ctx, it) }.distinctBy { it.url }.mapNotNull { recentCh(it, sources) }
             }
-            val byUrl = remember(items) { items.associateBy { it.url } }
-            val recentGroups = remember(homeRecents, byUrl) {
-                homeRecents.map { (u, n) -> byUrl[u]?.let { listOf(it) } ?: listOf(Ch(n, "", "", u)) }
+            val recU = remember(homeRecents) { homeRecents.mapNotNull { it.url }.toSet() }
+            val byUrl = remember(moviesL) { moviesL.associateBy { it.url } }
+            val homeReco = remember(moviesL, recU, favCh, likedKeys, dislikedKeys) { recommend(moviesL, recU, favCh, likedKeys, dislikedKeys) }
+            // Uniquement les catégories visibles de chaque onglet, dans l'ordre réglé là-bas
+            fun rows(sec: String, l: List<Ch>): List<Pair<String, List<List<Ch>>>> {
+                val hid = loadHidden(ctx, sec); val fav = loadFavCats(ctx, sec)
+                val pos = loadCatOrder(ctx, sec).withIndex().associate { (i, c) -> c to i }
+                val m = l.filter { it.group.isNotEmpty() && it.group !in hid }.groupBy { it.group }
+                return m.keys.sortedWith(compareBy({ pos[it] ?: Int.MAX_VALUE }, { if (it in fav) 0 else 1 }, { it.lowercase() }))
+                    .map { c -> c to m[c]!!.take(80).groupBy { it.nk }.values.take(20).toList() }
             }
-            val homeReco = remember(items, homeRecents, favCh, likedKeys, dislikedKeys) {
-                if (items.isEmpty()) emptyList()
-                else {
-                    val recU = homeRecents.map { it.first }.toSet()
-                    val score = HashMap<String, Int>()
-                    items.forEach { ch ->
-                        val u = ch.url
-                        if (ch.group.isNotEmpty()) {
-                            val k = tasteKey(ch)
-                            if (k in likedKeys) score[ch.group] = (score[ch.group] ?: 0) + 4
-                            if (k in dislikedKeys) score[ch.group] = (score[ch.group] ?: 0) - 2
-                            if (favKey(ch) in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
-                            if (u != null && u in recU) score[ch.group] = (score[ch.group] ?: 0) + 1
-                        }
-                    }
-                    val pos = score.filterValues { it > 0 }
-                    if (pos.isEmpty()) emptyList()
-                    else items.asSequence().filter { it.group in pos && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys && (favKey(it) !in favCh && (it.url == null || it.url !in recU)) }
-                        .groupBy { normKey(it.name) }.values.sortedByDescending { pos[it[0].group] ?: 0 }.take(18).toList()
-                }
-            }
-            val byCat = remember(items, hiddenCats, favCats) {
-                val m = items.filter { it.group.isNotEmpty() && it.group !in hiddenCats }.groupBy { it.group }
-                m.keys.sortedWith(compareByDescending<String> { it in favCats }.thenBy { it.lowercase() })
-                    .take(12)   // Accueil : aperçu ; tout le catalogue reste dans Films/Séries
-                    .map { it to m[it]!!.groupBy { c -> normKey(c.name) }.values.toList() }
+            val filmRows = remember(moviesL) { rows("vod", moviesL) }
+            val seriesRows = remember(seriesL) { rows("series", seriesL) }
+            val liveRows = remember(liveL) { rows("live", liveL) }
+            val today = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) }
+            val followCards = sortFollows(follows, today).mapNotNull { f ->
+                val i = sources.indexOfFirst { srcTag(it) == f.src && it.enabled }
+                if (i < 0) null else f to Ch(f.name, f.cover, "", null, seriesId = f.seriesId, srcIdx = i)
             }
             LazyColumn(Modifier.fillMaxSize()) {
                 item {
@@ -782,17 +849,38 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                         Text("Accueil", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                if (recentGroups.isNotEmpty()) item { Rail("Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
-                if (homeReco.isNotEmpty()) item { Rail("Pour vous", homeReco, null) { g -> onItem(g[0], homeReco.map { it[0] }, g) } }
-                if (trendMovies.isNotEmpty()) item { TrendRail("🔥 Tendances", trendMovies, { normKey(it.title) in movieKeys }) { openTrend(it, false) } }
-                items(byCat) { (cat, reps) ->
-                    Rail(catLabel(cat), reps.take(20), onTitle = { pendingCat = cat; section = "vod" }) { g -> onItem(g[0], reps.map { it[0] }, g) }
+                item { Rail("Pour vous", homeReco, null) { g -> onItem(g[0], homeReco.map { it[0] }, g) } }
+                item { Rail("Continuer à regarder", homeRecents.map { listOf(byUrl[it.url] ?: it) }, null) { g -> openPlayer(g[0]) } }
+                if (followCards.isNotEmpty()) item {
+                    WideRail("Prochains épisodes", followCards.map { (f, c) ->
+                        val line = if (f.next.isNotEmpty()) "▶ " + f.next else "À jour"
+                        val date = when {
+                            f.nextDate.isNotEmpty() && f.nextDate >= today -> "Prochain : ${fmtDate(f.nextDate)}"
+                            f.status == "Ended" -> "Série terminée"
+                            else -> "Pas de date annoncée"
+                        }
+                        WideItem(f.name, line, date, f.cover, crop = true) { onItem(c) }
+                    })
+                }
+                item { TrendRail("🔥 Films tendance", trendMovies, { normKey(it.title) in movieKeys }) { openTrend(it, false) } }
+                if (seriesL.isNotEmpty()) item { TrendRail("🔥 Séries tendance", trendTv, { normKey(it.title) in tvHomeKeys }) { openTrend(it, true) } }
+                items(filmRows) { (cat, reps) ->
+                    Rail("Films · " + catLabel(cat), reps, onTitle = { pendingCat = cat; section = "vod" }) { g -> onItem(g[0], reps.map { it[0] }, g) }
+                }
+                items(seriesRows) { (cat, reps) ->
+                    Rail("Séries · " + catLabel(cat), reps, onTitle = { pendingCat = cat; section = "series" }) { g -> onItem(g[0], null, g) }
+                }
+                items(liveRows) { (cat, reps) ->
+                    val queue = reps.map { it[0] }
+                    WideRail("Live · " + catLabel(cat), reps.map { g ->
+                        WideItem(g[0].name, "", "", g[0].logo, crop = false) { openPlayer(g[0], queue, g.takeIf { it.size > 1 }) }
+                    }, onTitle = { pendingCat = cat; section = "live" })
                 }
             }
             return@Column
         }
 
-        val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
+        val recents = remember(recentsVer, section) { loadRecents(ctx, section).mapNotNull { recentCh(it, sources) } }
         val srcItems = remember(items, srcFilter) { if (srcFilter in sources.indices) items.filter { it.srcIdx == srcFilter } else items }
         // Les listes de catégories VOD/séries ne nourrissent le menu qu'en Films/Séries (jamais en Live)
         val isVodSec = section == "vod" || section == "series"
@@ -818,35 +906,9 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             val i = cur.indexOf(cat); val j = i + dir
             if (i >= 0 && j in cur.indices) { cur[i] = cur[j]; cur[j] = cat; catOrder = cur; saveCatOrder(ctx, section, cur) }
         }
-        val onFavCh: (Ch) -> Unit = { c ->
-            if (c.url != null) { val k = favKey(c); favCh = if (k in favCh) favCh - k else favCh + k; saveFavCh(ctx, favCh) }
-        }
-        // Recommandations (VOD) : goûts notés + favoris + historique, 100% sur l'appareil
+        val onFavCh: (Ch) -> Unit = { c -> toggleFav(c) }
         val recoGroups = remember(items, recents, favCh, section, likedKeys, dislikedKeys) {
-            if ((section != "vod" && section != "series") || items.isEmpty()) emptyList()
-            else {
-                val recUrls = recents.map { it.first }.toSet()
-                val score = HashMap<String, Int>()
-                items.forEach { ch ->
-                    val u = ch.url
-                    if (ch.group.isNotEmpty()) {
-                        val k = tasteKey(ch)
-                        if (k in likedKeys) score[ch.group] = (score[ch.group] ?: 0) + 4
-                        if (k in dislikedKeys) score[ch.group] = (score[ch.group] ?: 0) - 2
-                        if (favKey(ch) in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
-                        if (u != null && u in recUrls) score[ch.group] = (score[ch.group] ?: 0) + 1
-                    }
-                }
-                val liked = score.filterValues { it > 0 }
-                if (liked.isEmpty()) emptyList()
-                else items.asSequence()
-                    .filter {
-                        it.group in liked && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys &&
-                            (favKey(it) !in favCh && (it.url == null || it.url !in recUrls))
-                    }
-                    .groupBy { normKey(it.name) }.values
-                    .sortedByDescending { liked[it[0].group] ?: 0 }.take(18).toList()
-            }
+            if (isVodSec) recommend(items, recents.mapNotNull { it.url }.toSet(), favCh, likedKeys, dislikedKeys) else emptyList()
         }
 
         Row(Modifier.fillMaxSize()) {
@@ -903,28 +965,29 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             }
 
             // ----- Centre ----- (mémorisé : évite de refiltrer/regrouper à chaque image)
-            val groups = remember(srcItems, hiddenCats, selCat, showFavOnly, search, favCh, searchByActor, actorTitles) {
-                srcItems.filter {
+            val railsMode = (section == "vod" || section == "series") && selCat.isEmpty() && search.isEmpty() && !showFavOnly
+            val groups = remember(srcItems, hiddenCats, selCat, showFavOnly, search, favCh, searchByActor, actorTitles, railsMode) {
+                if (railsMode) emptyList() else srcItems.filter {
                     it.group !in hiddenCats &&
                         (selCat.isEmpty() || it.group == selCat) &&
                         (!showFavOnly || favKey(it) in favCh) &&
-                        (if (searchByActor) (actorTitles.isNotEmpty() && normKey(it.name) in actorTitles)
+                        (if (searchByActor) (actorTitles.isNotEmpty() && it.nk in actorTitles)
                          else it.name.contains(search, true))
-                }.groupBy { normKey(it.name) }.values.toList()
+                }.groupBy { it.nk }.values.toList()
             }
             val reps = remember(groups) { groups.map { it[0] } }
             val onGroup: (List<Ch>) -> Unit = { g -> onItem(g[0], reps, g) }
-            val railsMode = (section == "vod" || section == "series") && selCat.isEmpty() && search.isEmpty() && !showFavOnly
 
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when {
                     railsMode -> {
                         val recentGroups = remember(recents, srcItems) {
-                            recents.map { (u, n) -> srcItems.find { it.url == u }?.let { listOf(it) } ?: listOf(Ch(n, "", "", u)) }
+                            val by = srcItems.associateBy { it.url }
+                            recents.map { listOf(by[it.url] ?: it) }
                         }
                         val catReps = remember(visibleCats, srcItems, hiddenCats) {
                             val byCat = srcItems.filter { it.group.isNotEmpty() && it.group !in hiddenCats }.groupBy { it.group }
-                            visibleCats.mapNotNull { c -> byCat[c]?.let { chs -> c to chs.groupBy { normKey(it.name) }.values.toList() } }
+                            visibleCats.mapNotNull { c -> byCat[c]?.let { chs -> c to chs.take(80).groupBy { it.nk }.values.toList() } }
                         }
                         LazyColumn(Modifier.fillMaxSize()) {
                             item { Rail("▶ Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
@@ -968,22 +1031,22 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PillButton("Tout masquer") {
                                 hiddenCats = allCats.toSet(); saveHidden(ctx, section, hiddenCats); selCat = ""
-                                if (section == "vod" || section == "series") { items = emptyList(); memCache[section] = emptyList() }
+                                if (section == "vod" || section == "series") memCache[section] = emptyList()
                             }
                             PillButton("Tout afficher") {
                                 hiddenCats = emptySet(); saveHidden(ctx, section, hiddenCats)
-                                if (section == "vod" || section == "series") allCats.forEach { loadOneCat(it) }
+                                if (section == "vod" || section == "series") reloadVisible(section)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
                         PillButton("🇫🇷 Garder seulement les francophones", filled = true) {
                             hiddenCats = allCats.filter { !isFranco(it) }.toSet(); saveHidden(ctx, section, hiddenCats); selCat = ""
-                            if (section == "vod" || section == "series") allCats.forEach { if (it in hiddenCats) dropCat(it) else loadOneCat(it) }
+                            if (section == "vod" || section == "series") { dropCats(section, hiddenCats); reloadVisible(section) }
                         }
                         Spacer(Modifier.height(8.dp))
                         PillButton("🔞 Masquer les catégories adultes") {
                             hiddenCats = hiddenCats + allCats.filter { isAdult(it) }; saveHidden(ctx, section, hiddenCats); selCat = ""
-                            if (section == "vod" || section == "series") allCats.forEach { if (it in hiddenCats) dropCat(it) }
+                            if (section == "vod" || section == "series") dropCats(section, hiddenCats)
                         }
                         Spacer(Modifier.height(6.dp))
                         Text("Coche = visible · ▲▼ pour réordonner", color = Color(0xFF66738A), fontSize = 11.sp)
@@ -1004,7 +1067,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                                             val ns = hiddenCats.toMutableSet()
                                             if (visible) { ns.add(g); if (selCat == g) selCat = "" } else ns.remove(g)
                                             hiddenCats = ns; saveHidden(ctx, section, ns)
-                                            if (section == "vod" || section == "series") { if (visible) dropCat(g) else loadOneCat(g) }
+                                            if (section == "vod" || section == "series") { if (visible) dropCats(section, setOf(g)) else loadOneCat(section, g) }
                                         },
                                         colors = CheckboxDefaults.colors(checkedColor = Color(0xFF22E5FF), uncheckedColor = Color(0xFF66738A))
                                     )
@@ -1022,6 +1085,52 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                     }
                 }
             )
+        }
+    }
+}
+
+// Recommandations, 100 % sur l'appareil : catégories des titres aimés, favoris et déjà vus
+fun recommend(l: List<Ch>, seen: Set<String>, fav: Set<String>, liked: Set<String>, disliked: Set<String>): List<List<Ch>> {
+    if (l.isEmpty() || (seen.isEmpty() && fav.isEmpty() && liked.isEmpty())) return emptyList()
+    val score = HashMap<String, Int>()
+    fun add(g: String, n: Int) { score[g] = (score[g] ?: 0) + n }
+    l.forEach { c ->
+        if (c.group.isEmpty()) return@forEach
+        val k = tasteKey(c)
+        if (k in liked) add(c.group, 4)
+        if (k in disliked) add(c.group, -2)
+        if (favKey(c) in fav) add(c.group, 3)
+        if (c.url != null && c.url in seen) add(c.group, 1)
+    }
+    val pos = score.filterValues { it > 0 }
+    return l.filter { c ->
+        c.group in pos && favKey(c) !in fav && (c.url == null || c.url !in seen) && tasteKey(c).let { it !in liked && it !in disliked }
+    }.groupBy { it.nk }.values.sortedByDescending { pos[it[0].group] ?: 0 }.take(18).toList()
+}
+
+class WideItem(val title: String, val line: String, val sub: String, val image: String, val crop: Boolean, val onClick: () -> Unit)
+// Rangée de vignettes paysage : prochains épisodes, chaînes
+@Composable
+fun WideRail(title: String, list: List<WideItem>, onTitle: (() -> Unit)? = null) {
+    if (list.isEmpty()) return
+    RailTitle(title, onTitle)
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
+        items(list) { w ->
+            val width = if (w.crop) 210.dp else 130.dp
+            Box(
+                Modifier.width(width).padding(end = 10.dp).tvFocus(RoundedCornerShape(12.dp), grow = true).clickable { w.onClick() }
+                    .aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF141B2B))
+            ) {
+                if (w.image.isNotEmpty()) AsyncImage(model = w.image, contentDescription = null,
+                    contentScale = if (w.crop) ContentScale.Crop else ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(if (w.crop) 0.dp else 14.dp))
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color(0xF207080F))))
+                Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text(w.title, color = Color.White, fontSize = if (w.crop) 13.sp else 11.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                    if (w.line.isNotEmpty()) Text(w.line, color = Color(0xFF22E5FF), fontSize = 11.sp, maxLines = 1)
+                    if (w.sub.isNotEmpty()) Text(w.sub, color = Color(0xFFB9C2CE), fontSize = 10.sp, maxLines = 1)
+                }
+            }
         }
     }
 }
@@ -1191,8 +1300,7 @@ fun QualityBadge(n: Int) {
 
 // Rangée horizontale façon Netflix (une catégorie = une ligne qui défile)
 @Composable
-fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: (List<Ch>) -> Unit) {
-    if (groups.isEmpty()) return
+fun RailTitle(title: String, onTitle: (() -> Unit)?) {
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1202,6 +1310,12 @@ fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: 
         Text(title.uppercase(), color = Color.White, fontSize = 13.sp, maxLines = 1, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (onTitle != null) Text("TOUT ›", color = Color(0xFF22E5FF), fontSize = 11.sp, letterSpacing = 1.sp, modifier = Modifier.clickable { onTitle() })
     }
+}
+
+@Composable
+fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: (List<Ch>) -> Unit) {
+    if (groups.isEmpty()) return
+    RailTitle(title, onTitle)
     LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
         items(groups) { g -> PosterCard(g, 104.dp) { onItem(g) } }
     }
@@ -1335,8 +1449,12 @@ fun fmtDate(d: String): String = try {
 } catch (_: Exception) { d }
 
 @Composable
-fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () -> Unit) {
-    var season by remember(data.name) { mutableStateOf(data.seasons.firstOrNull() ?: "") }
+fun SeriesScreen(data: SeriesData, lastKey: String, followed: Boolean, onFollow: () -> Unit, onPlay: (Ch, List<Ch>) -> Unit, onBack: () -> Unit) {
+    BackHandler { onBack() }
+    // S'ouvre sur la saison du dernier épisode lancé
+    var season by remember(data.name) {
+        mutableStateOf(data.seasons.firstOrNull { s -> data.episodesBySeason[s]?.any { favKey(it) == lastKey } == true } ?: data.seasons.firstOrNull() ?: "")
+    }
     var tv by remember(data.name) { mutableStateOf<Tv.Info?>(null) }
     LaunchedEffect(data.name) { tv = try { withContext(Dispatchers.IO) { Tv.lookup(data.name) } } catch (_: Exception) { null } }
     val eps = data.episodesBySeason[season] ?: emptyList()
@@ -1379,6 +1497,10 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
                                 Text("Prochain épisode : ${fmtDate(t.nextDate)}", color = Color(0xFF22E5FF), fontSize = 12.sp)
                             }
                         }
+                        if (data.seasons.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            PillButton(if (followed) "✓ Suivie" else "+ Suivre", filled = followed) { onFollow() }
+                        }
                     }
                 }
                 if (data.plot.isNotBlank())
@@ -1388,7 +1510,7 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
                         items(data.seasons) { se ->
                             val sel = se == season
                             Text(
-                                "Saison $se", color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp,
+                                if (se.toIntOrNull() != null) "Saison $se" else se, color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp,
                                 modifier = Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
                                     .background(if (sel) Color(0xFF22E5FF) else Color(0xFF141B2B))
                                     .clickable { season = se }.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -1408,6 +1530,7 @@ fun SeriesScreen(data: SeriesData, onPlay: (Ch, List<Ch>) -> Unit, onBack: () ->
                     }
                     Spacer(Modifier.width(10.dp))
                     Text(ep.name, color = Color.White, fontSize = 13.sp, maxLines = 2, modifier = Modifier.weight(1f))
+                    if (lastKey.isNotEmpty() && favKey(ep) == lastKey) Text("Dernier vu", color = Color(0xFF22E5FF), fontSize = 10.sp)
                 }
             }
             if (eps.isEmpty()) item { Text("Aucun épisode disponible.", color = Color(0xFF8B98A9), modifier = Modifier.padding(16.dp)) }
@@ -1428,14 +1551,14 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
         val kw = listOf("CANAL+", "CANAL +", "BEIN", "DAZN", "DISNEY", "RMC SPORT", "EUROSPORT", "LIGUE 1")
         liveItems.filter { ch ->
             ch.url != null && kw.any { ch.name.uppercase().contains(it) } && (isFranco(ch.name) || isFranco(ch.group))
-        }.groupBy { normKey(it.name) }.map { it.value[0] }.sortedBy { it.name }
+        }.groupBy { it.nk }.map { it.value[0] }.sortedBy { it.name }
     }
     fun channelsFor(m: FMatch): List<Ch> {
         val h = teamTokens(m.home); val a = teamTokens(m.away)
         if (h.isEmpty() || a.isEmpty()) return emptyList()
         return liveItems.asSequence().filter { ch ->
             ch.url != null && run { val n = footKey(ch.name); h.any { n.contains(it) } && a.any { n.contains(it) } }
-        }.groupBy { normKey(it.name) }.map { it.value[0] }.take(6)
+        }.groupBy { it.nk }.map { it.value[0] }.take(6)
     }
     LazyColumn(Modifier.fillMaxSize()) {
         if (sportReps.isNotEmpty()) {
@@ -1495,7 +1618,7 @@ fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
 }
 
 @Composable
-fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), plot: String = "", urlFor: (Ch) -> String? = { it.url }, onFav: (Ch) -> Unit = {}, onBack: () -> Unit) {
+fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), plot: String = "", urlFor: (Ch) -> String? = { it.url }, onFav: (Ch) -> Unit = {}, onNext: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
     var uiVisible by remember { mutableStateOf(true) }
@@ -1511,7 +1634,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var durMs by remember { mutableLongStateOf(0L) }
     val focusReq = remember { FocusRequester() }
     val prefs = remember { ctx.iptvPrefs() }
-    fun posKeyFor(c: Ch): String? = if (resumable) "pos_" + favKey(c).hashCode() else null
+    fun posKeyFor(c: Ch): String? = if (resumable) "pos_" + favKey(c) else null
     var curCh by remember { mutableStateOf(ch) }
     var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var epgDesc by remember { mutableStateOf<String?>(null) }
@@ -1537,7 +1660,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             } else {
                 playError = null
                 player.setMediaItem(MediaItem.fromUri(u)); player.prepare()
-                val s = posKeyFor(target)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
+                val s = posKeyFor(target)?.let { k -> prefs.getLong(k, prefs.getLong("pos_" + target.url.hashCode(), 0L)) } ?: 0L   // + ancien format
                 if (s > 5000) player.seekTo(s)
                 player.play()
             }
@@ -1548,12 +1671,14 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     fun savePosOf(c: Ch) {
         val k = posKeyFor(c) ?: return
         val d = player.duration
-        if (d > 0 && player.currentPosition > d - 20000) prefs.edit().remove(k).apply()
+        if (player.currentPosition < 5000) return   // lecture pas encore partie : on n'écrase pas la reprise
+        if (d > 0 && player.currentPosition > d - 20000) prefs.edit().remove(k).remove("pos_" + c.url.hashCode()).apply()
         else prefs.edit().putLong(k, player.currentPosition).apply()
     }
     fun playCh(target: Ch) {
         savePosOf(curCh)
         curCh = target
+        onNext(target)
         nameFlash = true
         recovery = 0
         loadMedia(target)
@@ -2105,6 +2230,7 @@ fun RowScope.DiscoverBtn(icon: String, label: String, col: Color, onClick: () ->
 // Découverte : note des films (aimé / pas pour moi / pas vu) pour affiner les recommandations
 @Composable
 fun DiscoverScreen(candidates: List<Ch>, onVerdict: (Ch, Int) -> Unit, onOpen: (Ch) -> Unit, onBack: () -> Unit) {
+    BackHandler { onBack() }
     var idx by remember { mutableIntStateOf(0) }
     var rated by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding().padding(16.dp)) {

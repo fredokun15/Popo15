@@ -12,8 +12,8 @@ android {
         applicationId = "com.iptv.player"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     signingConfigs {
@@ -59,4 +59,8 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    testImplementation("junit:junit:4.13.2")
 }
+
+// Un test qui échoue bloque la publication de l'APK
+tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn("testDebugUnitTest") }

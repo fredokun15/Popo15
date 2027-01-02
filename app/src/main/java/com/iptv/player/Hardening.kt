@@ -76,8 +76,7 @@ fun buildPlayer(ctx: Context): ExoPlayer {
         .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
     // Tampon plus large : moins de coupures sur flux/connexion capricieux
     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-        .setBufferDurationsMs(30000, 120000, 2500, 5000)
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .setBufferDurationsMs(50000, 120000, 2500, 5000)   // jusqu'à 2 min d'avance, dans la limite mémoire par défaut (box TV)
         .build()
     return ExoPlayer.Builder(ctx)
         .setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(http))

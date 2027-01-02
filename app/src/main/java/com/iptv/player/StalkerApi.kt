@@ -14,6 +14,7 @@ import java.security.MessageDigest
 object Stalker {
     private data class Tok(val ep: String, val token: String, val at: Long)
     private val cache = HashMap<String, Tok>()
+    private val failAt = HashMap<String, Long>()
     private fun key(cfg: Cfg) = cfg.host + "|" + cfg.mac
     private fun base(host: String): String {
         var h = host.trim().trimEnd('/')
@@ -68,20 +69,28 @@ object Stalker {
         }
         throw Exception("Stalker : handshake échoué (portail ou MAC invalide)")
     }
+    @Synchronized   // une seule connexion à la fois : deux jetons simultanés s'annulent sur certains portails
     private fun auth(cfg: Cfg, force: Boolean = false): Tok {
         val k = key(cfg); val c = cache[k]
         if (!force && c != null && System.currentTimeMillis() - c.at < 3 * 60 * 1000L) return c
-        val t = handshake(cfg); cache[k] = t; return t
+        // Portail injoignable : on n'insiste pas à chaque page pendant 30 s
+        if (System.currentTimeMillis() - (failAt[k] ?: 0L) < 30_000L) throw ApiException("Portail Stalker injoignable.")
+        val t = try { handshake(cfg) } catch (e: Exception) { failAt[k] = System.currentTimeMillis(); throw e }
+        cache[k] = t; return t
     }
     // Requête de catalogue avec cache disque (pas d'appel réseau si le cache est frais)
-    private const val CAT_TTL = 7 * 24 * 60 * 60 * 1000L // 7 jours (rafraîchir via ↻)
-    private fun cachedReq(ctx: Context, cfg: Cfg, query: String, ttl: Long = CAT_TTL): String {
+    private const val CAT_TTL = 7 * 24 * 60 * 60 * 1000L // 7 jours (listes de catégories)
+    private const val CONTENT_TTL = 48 * 60 * 60 * 1000L  // 48 h (titres et chaînes : nouveautés)
+    private fun cachedReq(ctx: Context, cfg: Cfg, query: String, ttl: Long = CAT_TTL, refresh: Boolean = false): String {
         val f = File(ctx.catalogDir(), "stk_" + srcTag(cfg) + "_" + query.hashCode() + ".json")
-        if (f.exists() && System.currentTimeMillis() - f.lastModified() < ttl) {
+        if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < ttl) {
             try { return f.readText() } catch (_: Exception) {}
         }
-        val t = auth(cfg)
-        val data = req(t.ep, cfg, t.token, query)
+        fun ok(d: String) = try { org.json.JSONObject(d).opt("js").let { it is JSONArray || it is org.json.JSONObject } } catch (_: Exception) { false }
+        fun ask(force: Boolean) = try { val t = auth(cfg, force); req(t.ep, cfg, t.token, query).takeIf { ok(it) } } catch (_: Exception) { null }
+        // Une réponse d'erreur n'est jamais mise en cache ; à défaut, on garde l'ancien catalogue
+        val data = ask(false) ?: ask(true)
+            ?: (if (f.exists()) return f.readText() else throw ApiException("Le portail Stalker ne répond pas correctement."))
         try { f.writeText(data) } catch (_: Exception) {}
         return data
     }
@@ -97,10 +106,10 @@ object Stalker {
         return gm
     }
 
-    fun loadLive(ctx: Context, cfg: Cfg): Pair<List<Cat>, List<Ch>> {
-        val gm = parseGenres(cachedReq(ctx, cfg, "type=itv&action=get_genres&JsHttpRequest=1-xml"))
+    fun loadLive(ctx: Context, cfg: Cfg, refresh: Boolean = false): Pair<List<Cat>, List<Ch>> {
+        val gm = parseGenres(cachedReq(ctx, cfg, "type=itv&action=get_genres&JsHttpRequest=1-xml", refresh = refresh))
         val list = ArrayList<Ch>()
-        val data = org.json.JSONObject(cachedReq(ctx, cfg, "type=itv&action=get_all_channels&JsHttpRequest=1-xml"))
+        val data = org.json.JSONObject(cachedReq(ctx, cfg, "type=itv&action=get_all_channels&JsHttpRequest=1-xml", CONTENT_TTL, refresh))
             .optJSONObject("js")?.optJSONArray("data") ?: JSONArray()
         for (i in 0 until data.length()) {
             val o = data.getJSONObject(i)
@@ -111,9 +120,6 @@ object Stalker {
             list.add(Ch(o.optString("name"), logo, genre, "stalker://${cfg.host}#$id", cmd = cmd))
         }
         return emptyList<Cat>() to list
-    }
-    fun clearCache(ctx: Context) {
-        try { ctx.catalogDir().listFiles()?.forEach { if (it.name.startsWith("stk_")) it.delete() } } catch (_: Exception) {}
     }
     fun createLink(cfg: Cfg, cmd: String, type: String = "itv"): String {
         if (cmd.isBlank()) return ""
@@ -138,7 +144,7 @@ object Stalker {
         var p = 1
         while (p <= 30) {
             val js = try {
-                org.json.JSONObject(cachedReq(ctx, cfg, "type=series&action=get_ordered_list&movie_id=$id&category=0&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
+                org.json.JSONObject(cachedReq(ctx, cfg, "type=series&action=get_ordered_list&movie_id=$id&category=0&p=$p&JsHttpRequest=1-xml", 6 * 60 * 60 * 1000L)).optJSONObject("js")
             } catch (_: Exception) { null } ?: break
             val data = js.optJSONArray("data") ?: break
             if (data.length() == 0) break
@@ -153,7 +159,7 @@ object Stalker {
                     val eps = ArrayList<Ch>()
                     for (j in 0 until seriesArr.length()) {
                         val n = seriesArr.optInt(j, j + 1)
-                        eps.add(Ch("E$n", still, label, "stalkerseries://${cfg.host}#$id#ep=$n", cmd = cmd))
+                        eps.add(Ch("E$n", still, label, "stalkerseries://${cfg.host}#$id#s${order.size + 1}#ep=$n", cmd = cmd))
                     }
                     map[label] = eps; order.add(label)
                 } else {
@@ -184,16 +190,17 @@ object Stalker {
     }
 
     // ---- Chargement à la demande par catégorie (hybride) ----
-    fun categories(ctx: Context, cfg: Cfg, type: String): List<Pair<String, String>> {
-        return parseGenres(cachedReq(ctx, cfg, "type=$type&action=get_categories&JsHttpRequest=1-xml"))
-            .entries.map { it.key to it.value }.sortedBy { it.second.lowercase() }
+    fun categories(ctx: Context, cfg: Cfg, type: String, refresh: Boolean = false): List<Pair<String, String>> {
+        return parseGenres(cachedReq(ctx, cfg, "type=$type&action=get_categories&JsHttpRequest=1-xml", refresh = refresh))
+            .entries.filter { it.key != "*" }   // "*" = tout le catalogue, doublon des autres catégories
+            .map { it.key to it.value }.sortedBy { it.second.lowercase() }
     }
-    private fun loadCat(ctx: Context, cfg: Cfg, type: String, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit): List<Ch> {
+    private fun loadCat(ctx: Context, cfg: Cfg, type: String, catId: String, catTitle: String, refresh: Boolean): List<Ch> {
         val list = ArrayList<Ch>()
         var p = 1; var total = Int.MAX_VALUE; var per = 14
-        while (list.size < 2000 && p <= 80) {
+        while (p <= 500) {
             val js = try {
-                org.json.JSONObject(cachedReq(ctx, cfg, "type=$type&action=get_ordered_list&category=$catId&p=$p&JsHttpRequest=1-xml")).optJSONObject("js")
+                org.json.JSONObject(cachedReq(ctx, cfg, "type=$type&action=get_ordered_list&category=$catId&p=$p&JsHttpRequest=1-xml", CONTENT_TTL, refresh)).optJSONObject("js")
             } catch (_: Exception) { null } ?: break
             total = js.optInt("total_items", list.size)
             per = js.optInt("max_page_items", 14).coerceAtLeast(1)
@@ -210,14 +217,13 @@ object Stalker {
                 else
                     list.add(Ch(o.optString("name"), logo, catTitle, "stalkervod://${cfg.host}#$id", cmd = cmd, rating = rating))
             }
-            onProgress(list.toList())
             if (list.size >= total || data.length() < per) break
             p++
         }
         return list
     }
-    fun loadVodCategory(ctx: Context, cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(ctx, cfg, "vod", catId, catTitle, onProgress)
-    fun loadSeriesCategory(ctx: Context, cfg: Cfg, catId: String, catTitle: String, onProgress: (List<Ch>) -> Unit = {}) = loadCat(ctx, cfg, "series", catId, catTitle, onProgress)
+    fun loadVodCategory(ctx: Context, cfg: Cfg, catId: String, catTitle: String, refresh: Boolean = false) = loadCat(ctx, cfg, "vod", catId, catTitle, refresh)
+    fun loadSeriesCategory(ctx: Context, cfg: Cfg, catId: String, catTitle: String, refresh: Boolean = false) = loadCat(ctx, cfg, "series", catId, catTitle, refresh)
 
     // Télécharge et met en cache tout le catalogue (à l'ajout de la playlist)
     fun prefetchAll(ctx: Context, cfg: Cfg, onProgress: (String) -> Unit) {
@@ -227,7 +233,7 @@ object Stalker {
             val cats = try { categories(ctx, cfg, type) } catch (_: Exception) { emptyList() }
             cats.forEachIndexed { i, (cid, title) ->
                 onProgress("$label : ${i + 1}/${cats.size}")
-                try { loadCat(ctx, cfg, type, cid, title) {} } catch (_: Exception) {}
+                try { loadCat(ctx, cfg, type, cid, title, false) } catch (_: Exception) {}
             }
         }
         onProgress("Terminé")

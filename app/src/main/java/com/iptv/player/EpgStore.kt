@@ -13,9 +13,11 @@ import java.security.MessageDigest
 /* ---------------- Guide EPG complet (XMLTV, en cache) ---------------- */
 object EpgStore {
     data class Prog(val start: Long, val stop: Long, val title: String, val desc: String = "")
-    private val loaded = HashMap<Int, Map<String, List<Prog>>>()
+    private val loaded = java.util.concurrent.ConcurrentHashMap<Int, Map<String, List<Prog>>>()
     private val busy = HashSet<Int>()
 
+    // Playlists modifiées : les guides sont rangés par position, il faut les relire
+    fun reset() { loaded.clear() }
     fun isLoaded(src: Int) = loaded.containsKey(src)
 
     private fun cur(src: Int, epgId: String): Prog? {

@@ -61,7 +61,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), plot: String = "", urlFor: (Ch) -> String? = { it.url }, onFav: (Ch) -> Unit = {}, onNext: (Ch) -> Unit = {}, onBack: () -> Unit) {
+fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), plot: String = "", urlFor: (Ch) -> String? = { it.url }, liveVariants: (Ch) -> List<Ch> = { emptyList() }, onFav: (Ch) -> Unit = {}, onNext: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
     var uiVisible by remember { mutableStateOf(true) }
@@ -79,6 +79,8 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     val prefs = remember { ctx.iptvPrefs() }
     fun posKeyFor(c: Ch): String? = if (resumable) "pos_" + favKey(c) else null
     var curCh by remember { mutableStateOf(ch) }
+    // Live : variantes de la chaîne en cours ; film ou épisode : liste reçue à l'ouverture
+    var curQualities by remember { mutableStateOf(if (resumable) qualities ?: emptyList() else liveVariants(ch)) }
     var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var epgDesc by remember { mutableStateOf<String?>(null) }
     var nameFlash by remember { mutableStateOf(true) }
@@ -122,6 +124,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     fun playCh(target: Ch) {
         savePosOf(curCh)
         curCh = target
+        if (!resumable) curQualities = liveVariants(target)
         onNext(target)
         nameFlash = true
         recovery = 0
@@ -211,7 +214,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             loadMedia(curCh)
             return@LaunchedEffect
         }
-        val qs = qualities ?: emptyList()
+        val qs = curQualities
         val idx = qs.indexOfFirst { it.url == curCh.url }
         val nxt = if (idx >= 0) qs.getOrNull(idx + 1) else null
         if (nxt != null && recovery < qs.size + 1) {
@@ -522,8 +525,10 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             val subs = remember(tv) { trackList(C.TRACK_TYPE_TEXT) }
             val auds = remember(tv) { trackList(C.TRACK_TYPE_AUDIO) }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC07090D))) {
-                if (menu == "quality" && qualities != null)
-                    PlayerSubMenu(qualities.map { qualityLabel(it) }, qualities.indexOfFirst { it.url == curCh.url }) { i -> playCh(qualities[i]); menu = "" }
+                if (menu == "quality" && curQualities.size > 1) {
+                    val qs = curQualities
+                    PlayerSubMenu(qs.map { qualityLabel(it) }, qs.indexOfFirst { it.url == curCh.url }) { i -> playCh(qs[i]); menu = "" }
+                }
                 if (menu == "subs")
                     PlayerSubMenu(listOf("Désactivés") + subs.map { it.first }, 0) { i ->
                         if (i == 0) selectTrack(C.TRACK_TYPE_TEXT, null, 0)
@@ -594,7 +599,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     PlayerTool(Ic.Ratio, resizeLabels[resize]) { resize = (resize + 1) % resizeModes.size }
                     PlayerTool(Ic.Info, "Infos", menu == "info") { menu = if (menu == "info") "" else "info" }
                     PlayerTool(Ic.TextSize, "Taille du texte") { subScale = when { subScale < 1.2f -> 1.4f; subScale < 1.6f -> 1.8f; else -> 1f }; saveSubScale(ctx, subScale) }
-                    if (qualities != null && qualities.size > 1)
+                    if (curQualities.size > 1)
                         PlayerTool(Ic.Quality, "Qualité", menu == "quality") { menu = if (menu == "quality") "" else "quality" }
                     if (auds.size > 1)
                         PlayerTool(Ic.Audio, "Audio", menu == "audio") { menu = if (menu == "audio") "" else "audio" }

@@ -150,13 +150,17 @@ fun NeoIconBtn(ic: Ic, label: String, tint: Color = Color.White, fill: Color = C
 
 // Onglet / catégorie
 @Composable
-fun NeoChip(label: String, selected: Boolean, color: Color = Neo.Cyan, onClick: () -> Unit) {
+fun NeoChip(label: String, selected: Boolean, color: Color = Neo.Cyan, tall: Boolean = false, tags: List<String> = emptyList(), onClick: () -> Unit) {
     val shape = cutShape(12.dp)
-    Box(
-        Modifier.padding(end = 8.dp).tvFocus(shape).clip(shape).background(if (selected) color else Color(0xD90E1320))
+    Row(
+        Modifier.padding(end = 8.dp).tvFocus(shape, color = if (selected) Color.White else Neo.Cyan).clip(shape).background(if (selected) color else Color(0xD90E1320))
             .then(if (selected) Modifier else Modifier.border(1.dp, if (color == Neo.Cyan) Color(0x995A6B82) else color.copy(alpha = 0.7f), shape))
-            .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 10.dp)
-    ) { Text(label, color = if (selected) Neo.Ink else Neo.Text, fontSize = 13.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
+            .clickable { onClick() }.heightIn(min = if (tall) 48.dp else 0.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = if (selected) Neo.Ink else Neo.Text, fontSize = if (tall) 15.sp else 13.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
+        tags.forEach { TagPill(it, if (selected) Neo.Ink else Neo.Soft) }
+    }
 }
 
 /* ---------------- Menus ---------------- */

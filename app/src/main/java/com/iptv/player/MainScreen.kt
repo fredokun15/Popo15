@@ -68,6 +68,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     var previewCh by remember { mutableStateOf<Ch?>(null) }
     var previewGroup by remember { mutableStateOf<List<Ch>?>(null) }
     var srcFilter by remember { mutableStateOf(-1) } // -1 = toutes les playlists
+    var copyLoading by remember { mutableStateOf(false) }
     var seriesCh by remember { mutableStateOf<Ch?>(null) }      // série ouverte (pour le suivi)
     var follows by remember { mutableStateOf(loadFollows(ctx)) }
     var showCatSettings by remember { mutableStateOf(false) }
@@ -246,8 +247,10 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     fun followOf(c: Ch?): Follow? = c?.let { x -> follows.firstOrNull { it.seriesId == x.seriesId && it.src == srcTag(srcOf(x)) } }
     fun fetchSeries(ch: Ch): SeriesData {
         val src = srcOf(ch)
-        return if (src.kind == "stalker") Stalker.seriesInfo(ctx, src, ch.seriesId!!, ch.name, ch.logo)
+        val d = if (src.kind == "stalker") Stalker.seriesInfo(ctx, src, ch.seriesId!!, ch.name, ch.logo)
         else Api.seriesInfo(src, ch.seriesId!!, ch.name, ch.rating)
+        // Les épisodes se lisent sur la playlist de la copie choisie
+        return d.copy(episodesBySeason = d.episodesBySeason.mapValues { (_, l) -> l.map { it.copy(srcIdx = ch.srcIdx, sourceName = ch.sourceName) } })
     }
     // Lecture lancée (ou épisode enchaîné) : historique + suivi de la série
     fun onPlayed(ch: Ch) {
@@ -296,6 +299,19 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             }
             kindOf(ch) == "vod" -> { vodInfo = ch; vodGroup = qualities }
             else -> openPlayer(ch, queue, qualities)
+        }
+    }
+    // Autre copie de la série ouverte : recharge ses épisodes sans quitter la fiche
+    fun openSeriesCopy(c: Ch) {
+        if (copyLoading) return
+        val before = seriesData
+        copyLoading = true
+        scope.launch {
+            val d = withContext(Dispatchers.IO) { try { fetchSeries(c) } catch (_: Exception) { null } }
+            copyLoading = false
+            if (seriesData !== before) return@launch   // fiche fermée entre-temps
+            if (d == null || d.seasons.isEmpty()) android.widget.Toast.makeText(ctx, "Cette copie n'a pas d'épisodes disponibles.", android.widget.Toast.LENGTH_SHORT).show()
+            else { seriesCh = c; seriesData = d }
         }
     }
     fun trendMatch(t: TrendItem, tv: Boolean): Ch? {
@@ -411,19 +427,24 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         PlayerScreen(
             playing!!, resumable = kindOf(playing!!) != "live", cfg = srcOf(playing!!),
             playlist = playQueue, qualities = qualityList, liveCats = liveCatsForPlayer, favUrls = favCh, plot = playingPlot,
-            urlFor = { c -> urlFor(c) },
+            urlFor = { c -> urlFor(c) }, liveVariants = { c -> copiesOf(memCache["live"], c) },
             onFav = { c -> toggleFav(c) },
             onNext = { c -> if (kindOf(c) == "series") onPlayed(c) }
         ) { playing = null }
         return
     }
     if (vodInfo != null) {
-        val g = vodGroup
-        VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), resumed = percentOf(ctx, vodInfo!!) in 1..99, fav = favKey(vodInfo!!) in favCh, onFav = { toggleFav(vodInfo!!) }, onPlay = { plot -> val c = vodInfo!!; vodInfo = null; openPlayer(c, null, g, plot) }, onBack = { vodInfo = null })
+        val cur = vodInfo!!; val known = memCache["vod"] ?: vodGroup
+        val copies = remember(cur, known) { copiesOf(known, cur) }
+        VodInfoScreen(cur, srcOf(cur), resumed = percentOf(ctx, cur) in 1..99, fav = favKey(cur) in favCh, onFav = { toggleFav(cur) },
+            onPlay = { plot -> vodInfo = null; openPlayer(cur, null, copies, plot) }, copies = copies, onCopy = { vodInfo = it }, onBack = { vodInfo = null })
         return
     }
     if (seriesData != null) {
-        SeriesScreen(seriesData!!, lastKey = followOf(seriesCh)?.lastKey ?: "", followed = followOf(seriesCh) != null, onFollow = { toggleFollow() }, onPlay = { ep, eps -> openPlayer(ep, eps, plot = seriesData?.plot ?: "") }, onBack = { seriesData = null })
+        val cur = seriesCh; val known = memCache["series"]
+        val copies = remember(cur, known) { if (cur == null) emptyList() else copiesOf(known, cur) }
+        SeriesScreen(seriesData!!, lastKey = followOf(cur)?.lastKey ?: "", followed = followOf(cur) != null, onFollow = { toggleFollow() }, onPlay = { ep, eps -> openPlayer(ep, eps, plot = seriesData?.plot ?: "") },
+            copies = copies, current = cur, copyLoading = copyLoading, onCopy = { openSeriesCopy(it) }, onBack = { seriesData = null })
         return
     }
     if (seriesLoading) {
@@ -611,8 +632,40 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         }
 
         var showCatPick by remember(section) { mutableStateOf(false) }
+        // Live : une seule ligne, playlist puis catégories cochées
+        val isLive = section == "live"
+        if (isLive) {
+            var showSources by remember { mutableStateOf(false) }
+            val catNames = remember(visibleCats) { shownCats(visibleCats) }
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (sources.size > 1) {
+                    val shape = cutShape(12.dp)
+                    Row(
+                        Modifier.padding(end = 10.dp).tvFocus(shape).clip(shape).background(Color(0xD90E1320)).border(1.dp, Color(0x995A6B82), shape)
+                            .clickable { showSources = true }.heightIn(min = 48.dp).widthIn(max = 170.dp).padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(if (srcFilter in sources.indices) sources[srcFilter].name.ifEmpty { "Source ${srcFilter + 1}" } else "Playlists",
+                            color = if (srcFilter >= 0) Neo.Cyan else Neo.Text, fontSize = 15.sp, maxLines = 1, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+                        Spacer(Modifier.width(8.dp)); NeoIcon(Ic.Down, 12.dp, Neo.Cyan)
+                    }
+                }
+                LazyRow(Modifier.weight(1f), contentPadding = PaddingValues(end = 16.dp)) {
+                    item { NeoChip("Toutes", selCat.isEmpty() && !showFavOnly, tall = true) { selCat = ""; showFavOnly = false } }
+                    item { NeoChip("Favoris", showFavOnly, tall = true) { showFavOnly = !showFavOnly } }
+                    items(visibleCats) { g ->
+                        val n = catNames[g]
+                        NeoChip(n?.title ?: catLabel(g), selCat == g, tall = true, tags = n?.tags ?: emptyList()) { selCat = if (selCat == g) "" else g }
+                    }
+                }
+            }
+            if (showSources) PickDialog("Playlists", listOf("Toutes") + sources.mapIndexed { i, s -> s.name.ifEmpty { "Source ${i + 1}" } }, srcFilter + 1, { showSources = false }) { i ->
+                showSources = false
+                if (i - 1 != srcFilter) { srcFilter = i - 1; if (i > 0) selCat = "" }
+            }
+        }
         // Téléphone : catégories en puces, liste complète au premier bouton
-        if (!wide) {
+        if (!wide && !isLive) {
             LazyRow(Modifier.fillMaxWidth().padding(bottom = 8.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
                 item { NeoChip("Catégories", false) { showCatPick = true } }
                 item { NeoChip("Toutes", selCat.isEmpty() && !showFavOnly) { selCat = ""; showFavOnly = false } }
@@ -626,7 +679,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         }
         Row(Modifier.fillMaxSize()) {
             // TV : catégories à gauche
-            if (wide) Column(Modifier.width(184.dp).fillMaxHeight().padding(start = 12.dp, end = 4.dp)) {
+            if (wide && !isLive) Column(Modifier.width(184.dp).fillMaxHeight().padding(start = 12.dp, end = 4.dp)) {
                 if (sources.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
                     NeoChip("Toutes", srcFilter == -1) { srcFilter = -1; selCat = "" }
                     sources.forEachIndexed { i, s -> NeoChip(s.name.ifEmpty { "Source ${i + 1}" }, srcFilter == i, srcColor(i)) { srcFilter = i; selCat = "" } }
@@ -662,9 +715,9 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                         (!showFavOnly || favKey(it) in favCh) &&
                         (if (searchByActor) (actorTitles.isNotEmpty() && it.nk in actorTitles)
                          else it.name.contains(search, true))
-                }.groupBy { it.nk }.values.toList()
+                }.groupBy { if (isLive && isDivider(it.name)) "#" + it.name else it.nk }.values.toList()
             }
-            val reps = remember(groups) { groups.map { it[0] } }
+            val reps = remember(groups) { groups.map { it[0] }.filter { !isLive || !isDivider(it.name) } }
             val onGroup: (List<Ch>) -> Unit = { g -> onItem(g[0], reps, g) }
 
             Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -694,14 +747,19 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                         }
                     }
                     section == "live" -> {
-                        Column(Modifier.fillMaxSize()) {
-                            previewCh?.let { pc ->
-                                LivePreview(pc, epgReady, { urlFor(it) }) { openPlayer(pc, reps, previewGroup?.takeIf { it.size > 1 }) }
-                                Divider(color = Color(0x14FFFFFF))
-                            }
-                            Box(Modifier.weight(1f)) {
-                                ChannelList(groups, true, favCh, onFavCh, epgReady, multiSource = sources.size > 1) { g -> previewCh = g[0]; previewGroup = g }
-                            }
+                        val list: @Composable () -> Unit = {
+                            ChannelList(groups, true, favCh, onFavCh, epgReady, multiSource = sources.size > 1, playing = previewCh) { g -> previewCh = g[0]; previewGroup = g }
+                        }
+                        val preview: @Composable (Ch, Modifier) -> Unit = { pc, m ->
+                            LivePreview(pc, epgReady, m, { urlFor(it) }) { openPlayer(pc, reps, previewGroup?.takeIf { it.size > 1 }) }
+                        }
+                        // TV : aperçu à gauche, liste à droite ; téléphone : l'un au-dessus de l'autre
+                        if (wide) Row(Modifier.fillMaxSize()) {
+                            previewCh?.let { preview(it, Modifier.weight(0.45f)) }
+                            Box(Modifier.weight(0.55f).fillMaxHeight()) { list() }
+                        } else Column(Modifier.fillMaxSize()) {
+                            previewCh?.let { preview(it, Modifier.fillMaxWidth()); Divider(color = Color(0x14FFFFFF)) }
+                            Box(Modifier.weight(1f)) { list() }
                         }
                     }
                     else -> ChannelGrid(groups, onGroup)

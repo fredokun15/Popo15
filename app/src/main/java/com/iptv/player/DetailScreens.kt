@@ -35,12 +35,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SeriesScreen(data: SeriesData, lastKey: String, followed: Boolean, onFollow: () -> Unit, onPlay: (Ch, List<Ch>) -> Unit, onBack: () -> Unit) {
+fun SeriesScreen(data: SeriesData, lastKey: String, followed: Boolean, onFollow: () -> Unit, onPlay: (Ch, List<Ch>) -> Unit,
+                 copies: List<Ch> = emptyList(), current: Ch? = null, copyLoading: Boolean = false, onCopy: (Ch) -> Unit = {}, onBack: () -> Unit) {
     BackHandler { onBack() }
     // S'ouvre sur la saison du dernier épisode lancé
-    var season by remember(data.name) {
+    var picked by remember {
         mutableStateOf(data.seasons.firstOrNull { s -> data.episodesBySeason[s]?.any { favKey(it) == lastKey } == true } ?: data.seasons.firstOrNull() ?: "")
     }
+    // Autre copie : on reste sur la même saison si elle existe (« 2 » ou « Saison 2 »)
+    val season = if (picked in data.seasons) picked else data.seasons.firstOrNull { it.filter(Char::isDigit) == picked.filter(Char::isDigit) } ?: data.seasons.firstOrNull() ?: ""
     var tv by remember(data.name) { mutableStateOf<Tv.Info?>(null) }
     LaunchedEffect(data.name) { tv = try { withContext(Dispatchers.IO) { Tv.lookup(data.name) } } catch (_: Exception) { null } }
     val eps = data.episodesBySeason[season] ?: emptyList()
@@ -54,16 +57,17 @@ fun SeriesScreen(data: SeriesData, lastKey: String, followed: Boolean, onFollow:
                 ), onBack)
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     tv?.nextDate?.takeIf { it.isNotBlank() }?.let { Text("Prochain épisode : ${fmtDate(it)}", color = Neo.Cyan, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp)) }
-                    if (eps.isNotEmpty()) Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         val last = eps.firstOrNull { favKey(it) == lastKey }
-                        NeoButton(if (last != null) "Reprendre ${last.name.substringBefore(" · ")}" else "Regarder ${eps[0].name.substringBefore(" · ")}", style = 1, icon = Ic.Play, big = true) { onPlay(last ?: eps[0], eps) }
-                        NeoButton(if (followed) "Suivie" else "Suivre", style = if (followed) 0 else 2, icon = if (followed) Ic.Check else Ic.Plus, big = true) { onFollow() }
+                        if (eps.isNotEmpty()) NeoButton(if (last != null) "Reprendre ${last.name.substringBefore(" · ")}" else "Regarder ${eps[0].name.substringBefore(" · ")}", style = 1, icon = Ic.Play, big = true) { onPlay(last ?: eps[0], eps) }
+                        if (current != null) CopyButton(copies, current, copyLoading, onCopy)
+                        if (eps.isNotEmpty()) NeoButton(if (followed) "Suivie" else "Suivre", style = if (followed) 0 else 2, icon = if (followed) Ic.Check else Ic.Plus, big = true) { onFollow() }
                     }
                     Synopsis(data.plot.ifBlank { art.overview })
                 }
                 if (data.seasons.size > 1)
                     LazyRow(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
-                        items(data.seasons) { se -> NeoChip(if (se.toIntOrNull() != null) "Saison $se" else se, se == season) { season = se } }
+                        items(data.seasons) { se -> NeoChip(if (se.toIntOrNull() != null) "Saison $se" else se, se == season) { picked = se } }
                     }
                 else Spacer(Modifier.height(14.dp))
             }
@@ -401,12 +405,13 @@ fun LiveSettings(counts: Map<String, Int>, hidden: Set<String>, onHidden: (Set<S
 }
 
 @Composable
-fun VodInfoScreen(ch: Ch, cfg: Cfg, resumed: Boolean, fav: Boolean, onFav: () -> Unit, onPlay: (String) -> Unit, onBack: () -> Unit) {
+fun VodInfoScreen(ch: Ch, cfg: Cfg, resumed: Boolean, fav: Boolean, onFav: () -> Unit, onPlay: (String) -> Unit,
+                  copies: List<Ch> = emptyList(), onCopy: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     var info by remember { mutableStateOf<VodInfo?>(null) }
     var loading by remember { mutableStateOf(true) }
     val sid = ch.streamId
-    LaunchedEffect(sid) {
+    LaunchedEffect(ch.url, ch.srcIdx) {
         loading = true
         try { info = withContext(Dispatchers.IO) { if (sid != null && cfg.kind != "stalker") Api.vodInfo(cfg, sid) else null } }
         catch (_: Exception) { info = null }
@@ -423,6 +428,7 @@ fun VodInfoScreen(ch: Ch, cfg: Cfg, resumed: Boolean, fav: Boolean, onFav: () ->
             Column(Modifier.padding(horizontal = 16.dp)) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     NeoButton(if (resumed) "Reprendre" else "Regarder", style = 1, icon = Ic.Play, big = true) { onPlay(plot) }
+                    CopyButton(copies, ch, onPick = onCopy)
                     i?.trailer?.takeIf { it.isNotBlank() }?.let { tr ->
                         NeoButton("Bande-annonce", style = 2, big = true) {
                             val url = if (tr.startsWith("http")) tr

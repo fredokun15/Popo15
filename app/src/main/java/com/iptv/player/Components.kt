@@ -98,12 +98,12 @@ fun RatingBadge(rating: String, modifier: Modifier = Modifier) {
 
 // Indicateur de focus pour la télécommande (Android TV) : liseré + léger agrandissement
 @Composable
-fun Modifier.tvFocus(shape: Shape = cutShape(10.dp), grow: Boolean = false): Modifier {
+fun Modifier.tvFocus(shape: Shape = cutShape(10.dp), grow: Boolean = false, color: Color = Neo.Cyan): Modifier {
     var f by remember { mutableStateOf(false) }
     return this
         .onFocusChanged { f = it.isFocused }
         .then(if (f && grow) Modifier.scale(1.08f) else Modifier)
-        .border(if (f) 2.5.dp else 0.dp, if (f) Color(0xFF22E5FF) else Color.Transparent, shape)
+        .border(if (f) 2.5.dp else 0.dp, if (f) color else Color.Transparent, shape)
 }
 
 // Palette néon : une teinte par playlist (source)
@@ -130,6 +130,105 @@ fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, on
     }
 }
 
+/* ----- Noms affichés (jamais utilisés pour le guide ni pour identifier une chaîne) ----- */
+class ShownName(val title: String, val tags: List<String>)
+private val RE_SHOW_PIPE = Regex("^[\\s|\\[(]*[A-Z]{2,3}\\s*[|\\])]\\s*[-:|]?\\s*")
+private val RE_SHOW_DASH = Regex("^\\s*(FR|BE|EU|CH|CA|QC|UK|GB|US|USA|EN|DE|ES|IT|PT|NL|LU|MA|DZ|TN|AF|AR|TR|PL|RO|GR|BR)\\s*(:|\\s-)\\s*")
+private val RE_SHOW_TAG = Regex("(?i)(?<![\\p{L}\\p{N}])(HEVC|FHD|UHD|HD|SD|4K)(?![\\p{L}\\p{N}])")
+private val RE_DIVIDER = Regex("^\\s*(#{2,}.*|([#=*_~▬■●•–—-])\\2{2,}.*\\2{3,}\\s*)$")
+// « ##### GENERAL ##### » : titre de groupe glissé dans la liste des chaînes
+fun isDivider(name: String): Boolean = RE_DIVIDER.matches(name)
+fun shownName(raw: String): ShownName {
+    val divider = isDivider(raw)
+    var t = raw.trim()
+    if (divider || (t.startsWith("#") && t.endsWith("#"))) t = t.trim { it in "# " || (divider && it in "=*_~▬■●•–—-") }
+    val tags = RE_SHOW_TAG.findAll(t).map { it.value.uppercase() }.distinct().toList()
+    t = t.replace(RE_SHOW_PIPE, "").replace(RE_SHOW_DASH, "").replace(RE_SHOW_TAG, " ").replace(Regex("[\\[(]\\s*[\\])]"), " ").replace(Regex("\\s+"), " ").trim { it in " -|:_" }
+    if (t.isEmpty()) return ShownName(raw.trim(), emptyList())
+    if (divider) t = t.split(" ").joinToString(" ") { w -> if (w.length > 3 && w == w.uppercase()) w.lowercase().replaceFirstChar { it.uppercase() } else w }
+    return ShownName(t, tags)
+}
+// Catégories : si deux noms nettoyés se ressemblent (« FR| SPORT », « BE| SPORT »), on garde le nom complet
+fun shownCats(cats: List<String>): Map<String, ShownName> {
+    val m = cats.associateWith { shownName(it) }
+    val n = m.values.groupingBy { it.title.lowercase() to it.tags }.eachCount()
+    return m.mapValues { (c, s) -> if (n[s.title.lowercase() to s.tags]!! > 1) ShownName(catLabel(c), emptyList()) else s }
+}
+
+@Composable
+fun TagPill(t: String, color: Color = Neo.Soft) {
+    Text(t, color = color, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 6.dp).border(1.dp, color.copy(alpha = 0.6f), cutShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+}
+@Composable
+private fun SourcePill(name: String, idx: Int) {
+    val col = srcColor(idx)
+    Text(name, color = col, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(end = 6.dp).clip(cutShape(6.dp)).background(col.copy(alpha = 0.22f)).padding(horizontal = 6.dp, vertical = 1.dp))
+}
+
+/* ----- Copies d'un même titre ----- */
+private val RES = listOf("4K", "FHD", "HD", "SD")
+// "4K", "FHD", "HD", "SD" ou vide
+fun resOf(ch: Ch): String = qualityLabel(ch.copy(sourceName = "")).takeIf { it in RES } ?: ""
+fun copyKey(ch: Ch): String = ch.url ?: "${ch.srcIdx} ${ch.seriesId}"
+private val RE_COPY_YEAR = Regex("(?<!\\d)(19[3-9]\\d|20[0-3]\\d)(?!\\d)")
+private fun yearOf(ch: Ch) = RE_COPY_YEAR.findAll(ch.name).lastOrNull()?.value
+// Même titre normalisé dans un catalogue déjà chargé, 4K d'abord. Vide s'il n'existe qu'une copie.
+fun copiesOf(catalog: List<Ch>?, ch: Ch): List<Ch> {
+    if (catalog == null || ch.nk.isBlank()) return emptyList()
+    val live = kindOf(ch) == "live"; val year = yearOf(ch)
+    return (catalog.filter { c ->
+        c.nk == ch.nk && (if (ch.seriesId != null) c.seriesId != null else c.url != null) &&
+            (if (live) !isDivider(c.name) else yearOf(c).let { it == null || year == null || it == year })
+    } + ch).distinctBy { copyKey(it) }
+        .sortedWith(compareBy({ RES.indexOf(resOf(it)).let { i -> if (i < 0) RES.size else i } }, { it.name.lowercase() }, { copyKey(it) }))
+        .takeIf { it.size > 1 } ?: emptyList()
+}
+
+// Choix dans une liste : playlist, copie d'un titre
+@Composable
+fun PickDialog(title: String, options: List<String>, selected: Int, onClose: () -> Unit, onPick: (Int) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose, containerColor = Neo.Panel,
+        title = { Text(title, color = Color.White, fontWeight = FontWeight.Bold) },
+        confirmButton = { NeoButton("Fermer", big = true) { onClose() } },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                itemsIndexed(options) { i, o ->
+                    val on = i == selected; val shape = cutShape(12.dp)
+                    Row(
+                        Modifier.padding(vertical = 4.dp).fillMaxWidth().tvFocus(shape, color = if (on) Color.White else Neo.Cyan).clip(shape).background(if (on) Neo.Cyan else Color(0x14FFFFFF))
+                            .clickable { onPick(i) }.heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(o, color = if (on) Neo.Ink else Neo.Text, fontSize = 16.sp, lineHeight = 20.sp, maxLines = 3, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        if (on) NeoIcon(Ic.Check, 18.dp, Neo.Ink)
+                    }
+                }
+            }
+        }
+    )
+}
+
+// Fiches : bouton Qualité, seulement s'il existe une autre copie
+@Composable
+fun CopyButton(copies: List<Ch>, current: Ch, loading: Boolean = false, onPick: (Ch) -> Unit) {
+    if (copies.size < 2) return
+    var open by remember { mutableStateOf(false) }
+    val res = resOf(current)
+    NeoButton(if (res.isEmpty()) "Qualité" else "Qualité · $res", icon = Ic.Quality, big = true) { if (!loading) open = true }
+    if (loading) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+    if (open) {
+        val labels = copies.map { c -> listOfNotNull(resOf(c).ifEmpty { "Résolution non indiquée" }, c.sourceName.ifEmpty { null }).joinToString(" · ") }
+        // Deux copies de même résolution dans la même playlist : le nom complet les distingue
+        val options = labels.mapIndexed { i, l -> if (labels.count { it == l } > 1) "$l\n${copies[i].name}" else l }
+        PickDialog("Qualité", options, copies.indexOfFirst { copyKey(it) == copyKey(current) }, { open = false }) { i ->
+            open = false
+            if (copyKey(copies[i]) != copyKey(current)) onPick(copies[i])
+        }
+    }
+}
+
 @Composable
 fun ChannelList(
     groups: List<List<Ch>>,
@@ -138,16 +237,23 @@ fun ChannelList(
     onFav: (Ch) -> Unit,
     epgReady: Int,
     multiSource: Boolean = false,
+    playing: Ch? = null,
     onClick: (List<Ch>) -> Unit
 ) {
     if (groups.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Rien ici.", color = Color.Gray) }; return }
     LazyColumn(Modifier.fillMaxSize()) {
         items(groups.take(3000)) { g ->
             val ch = g[0]
+            val shown = remember(ch.name) { shownName(ch.name) }
+            if (isDivider(ch.name)) {
+                Text(shown.title, color = Neo.Dim, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp))
+                return@items
+            }
+            val current = playing != null && g.any { it.url == playing.url }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
                     .clip(cutShape(14.dp)).tvFocus(cutShape(14.dp))
-                    .background(Color(0xD90E1320)).clickable { onClick(g) }
+                    .background(if (current) Color(0xFF0D3A4A) else Color(0xD90E1320)).clickable { onClick(g) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -158,15 +264,14 @@ fun ChannelList(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(shown.title, color = if (current) Neo.Cyan else Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        shown.tags.forEach { TagPill(it) }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (multiSource) {
                             g.distinctBy { it.srcIdx }.filter { it.sourceName.isNotBlank() }.take(2).forEach { v ->
-                                val col = srcColor(v.srcIdx)
-                                Box(
-                                    Modifier.padding(end = 5.dp, top = 2.dp).clip(cutShape(6.dp))
-                                        .background(col.copy(alpha = 0.22f)).padding(horizontal = 6.dp, vertical = 1.dp)
-                                ) { Text(v.sourceName, color = col, fontSize = 10.sp, maxLines = 1) }
+                                SourcePill(v.sourceName, v.srcIdx)
                             }
                         }
                         if (liveEpg && ch.epgId.isNotEmpty()) {
@@ -250,7 +355,7 @@ fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: 
 
 // Aperçu d'une chaîne Live dans un cadre (avec EPG) ; clic = plein écran
 @Composable
-fun LivePreview(ch: Ch, epgReady: Int, urlFor: (Ch) -> String? = { it.url }, onFullscreen: () -> Unit) {
+fun LivePreview(ch: Ch, epgReady: Int, modifier: Modifier = Modifier.fillMaxWidth(), urlFor: (Ch) -> String? = { it.url }, onFullscreen: () -> Unit) {
     val ctx = LocalContextSafe()
     val player = remember { buildPlayer(ctx).apply { playWhenReady = true } }
     LaunchedEffect(ch.url) {
@@ -259,7 +364,8 @@ fun LivePreview(ch: Ch, epgReady: Int, urlFor: (Ch) -> String? = { it.url }, onF
     }
     DisposableEffect(Unit) { onDispose { player.release() } }
     val now = remember(ch.epgId, ch.srcIdx, epgReady) { EpgStore.nowNext(ch.srcIdx, ch.epgId) }
-    Column(Modifier.fillMaxWidth().background(Color(0xFF07080F)).padding(8.dp)) {
+    val shown = remember(ch.name) { shownName(ch.name) }
+    Column(modifier.background(Color(0xFF07080F)).padding(8.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(cutShape(10.dp)).background(Color.Black).clickable { onFullscreen() }
         ) {
@@ -271,10 +377,13 @@ fun LivePreview(ch: Ch, epgReady: Int, urlFor: (Ch) -> String? = { it.url }, onF
                 Row(verticalAlignment = Alignment.CenterVertically) { NeoIcon(Ic.Expand, 11.dp, Color.White); Spacer(Modifier.width(5.dp)); Text("Plein écran", color = Color.White, fontSize = 11.sp) }
             }
         }
-        Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1, modifier = Modifier.padding(top = 6.dp))
-        if (ch.sourceName.isNotBlank()) Text("Playlist : ${ch.sourceName}", color = Color(0xFF66738A), fontSize = 11.sp, maxLines = 1)
-        now.first?.let { Text("En cours : $it", color = Color(0xFFCAD4E0), fontSize = 12.sp, maxLines = 2, modifier = Modifier.padding(top = 2.dp)) }
-        now.second?.let { Text("Ensuite : $it", color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1) }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(shown.title, color = Color.White, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false))
+            shown.tags.forEach { TagPill(it) }
+            if (ch.sourceName.isNotBlank()) { Spacer(Modifier.width(8.dp)); SourcePill(ch.sourceName, ch.srcIdx) }
+        }
+        now.first?.takeIf { shownName(it).title.lowercase() != shown.title.lowercase() }?.let { Text("En cours : $it", color = Neo.Soft, fontSize = 14.sp, maxLines = 2, modifier = Modifier.padding(top = 3.dp)) }
+        now.second?.let { Text("Ensuite : $it", color = Neo.Dim, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp)) }
     }
 }
 

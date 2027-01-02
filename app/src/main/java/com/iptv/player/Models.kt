@@ -1,0 +1,140 @@
+package com.iptv.player
+
+import android.content.Context
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.io.File
+import java.security.MessageDigest
+
+/* ---------------- Données ---------------- */
+data class Cfg(
+    val host: String, val user: String, val pass: String, val ext: String, val name: String = "",
+    val kind: String = "xtream",   // "xtream" ou "stalker"
+    val mac: String = ""           // adresse MAC pour Stalker Portal
+)
+data class Cat(val id: String, val name: String)
+data class Ch(
+    val name: String,
+    val logo: String,
+    val group: String,
+    val url: String?,        // null pour une série (on ouvre ses épisodes)
+    val seriesId: String? = null,
+    val streamId: String? = null,  // id Xtream (pour fiche VOD / EPG Live)
+    val srcIdx: Int = 0,           // index de la source (playlist) d'origine
+    val sourceName: String = "",   // nom de la source, pour le choix de qualité
+    val epgId: String = "",        // epg_channel_id (guide XMLTV)
+    val rating: String = "",       // note (sur 10) pour films / séries
+    val cmd: String = ""           // commande Stalker (à résoudre via create_link)
+)
+
+// Clé de regroupement : même contenu malgré les variantes de qualité / source
+fun normKey(name: String): String = name.lowercase()
+    .replace(Regex("\\[[^\\]]*\\]"), " ")
+    .replace(Regex("\\([^)]*\\)"), " ")
+    .replace(Regex("\\b(4k|uhd|2160p?|fhd|1080p?|hd|720p?|sd|h\\.?265|hevc|h\\.?264|multi|vf|vo|vostfr|fr)\\b"), " ")
+    .replace(Regex("[^a-z0-9]+"), " ").trim()
+
+// Étiquette d'une variante (qualité détectée + nom de la source)
+fun qualityLabel(ch: Ch): String {
+    val n = ch.name.lowercase()
+    val q = when {
+        Regex("\\b(4k|uhd|2160)").containsMatchIn(n) -> "4K"
+        Regex("\\b(fhd|1080)").containsMatchIn(n) -> "FHD"
+        Regex("\\b(hd|720)").containsMatchIn(n) -> "HD"
+        Regex("\\bsd\\b").containsMatchIn(n) -> "SD"
+        else -> ""
+    }
+    return listOfNotNull(q.ifEmpty { null }, ch.sourceName.ifEmpty { null })
+        .joinToString(" · ").ifEmpty { ch.name }
+}
+data class VodInfo(
+    val plot: String, val rating: String, val genre: String, val duration: String,
+    val director: String, val cast: String, val image: String, val trailer: String
+)
+
+data class SeriesData(
+    val name: String, val plot: String, val rating: String, val genre: String,
+    val cover: String, val releaseDate: String, val cast: String,
+    val seasons: List<String>, val episodesBySeason: Map<String, List<Ch>>
+)
+
+/* ---------------- Préférences (liste de sources) ---------------- */
+fun saveSources(c: Context, list: List<Cfg>) {
+    val arr = JSONArray()
+    list.forEach {
+        arr.put(org.json.JSONObject()
+            .put("host", it.host).put("user", it.user).put("pass", it.pass)
+            .put("ext", it.ext).put("name", it.name)
+            .put("kind", it.kind).put("mac", it.mac))
+    }
+    c.iptvPrefs().edit().putString("sources", arr.toString()).apply()
+}
+fun saveHidden(c: Context, section: String, hidden: Set<String>) {
+    c.iptvPrefs().edit().putString("hidden_$section", hidden.joinToString("\n")).apply()
+}
+fun loadHidden(c: Context, section: String): Set<String> {
+    val s = c.iptvPrefs().getString("hidden_$section", "") ?: ""
+    return s.split("\n").filter { it.isNotBlank() }.toSet()
+}
+fun saveFavCats(c: Context, section: String, fav: Set<String>) {
+    c.iptvPrefs().edit().putString("favcat_$section", fav.joinToString("\n")).apply()
+}
+fun loadFavCats(c: Context, section: String): Set<String> {
+    val s = c.iptvPrefs().getString("favcat_$section", "") ?: ""
+    return s.split("\n").filter { it.isNotBlank() }.toSet()
+}
+// Ordre personnalisé des catégories (par section)
+fun saveCatOrder(c: Context, section: String, order: List<String>) {
+    c.iptvPrefs().edit().putString("catorder_$section", order.joinToString("\n")).apply()
+}
+fun loadCatOrder(c: Context, section: String): List<String> {
+    val s = c.iptvPrefs().getString("catorder_$section", "") ?: ""
+    return s.split("\n").filter { it.isNotBlank() }
+}
+// Nom de catégorie lisible : retire les décorations en début/fin (symboles, tirets)
+fun catLabel(s: String): String {
+    val t = s.trim().replace(Regex("^[^\\p{L}\\p{N}]+"), "").replace(Regex("[^\\p{L}\\p{N}]+$"), "")
+    return t.ifBlank { s.trim() }
+}
+// Favoris de chaînes/films (par URL, toutes sections)
+fun saveFavCh(c: Context, fav: Set<String>) {
+    c.iptvPrefs().edit().putString("favch", fav.joinToString("\n")).apply()
+}
+fun loadFavCh(c: Context): Set<String> {
+    val s = c.iptvPrefs().getString("favch", "") ?: ""
+    return s.split("\n").filter { it.isNotBlank() }.toSet()
+}
+// Lus récemment, par section : liste de "url\tnom", plus récent en tête
+fun pushRecent(c: Context, section: String, url: String, name: String) {
+    val cur = loadRecents(c, section).filter { it.first != url }
+    val list = (listOf(url to name) + cur).take(12)
+    c.iptvPrefs().edit()
+        .putString("recents_$section", list.joinToString("\n") { it.first + "\t" + it.second }).apply()
+}
+fun loadRecents(c: Context, section: String): List<Pair<String, String>> {
+    val s = c.iptvPrefs().getString("recents_$section", "") ?: ""
+    return s.split("\n").filter { it.contains("\t") }.map { val p = it.split("\t", limit = 2); p[0] to p[1] }
+}
+fun loadSources(c: Context): List<Cfg> {
+    val p = c.iptvPrefs()
+    val s = p.getString("sources", null)
+    if (s == null) {
+        // Migration depuis l'ancienne source unique
+        val h = p.getString("host", null) ?: return emptyList()
+        return listOf(Cfg(h, p.getString("user", "")!!, p.getString("pass", "")!!, p.getString("ext", "m3u8")!!, ""))
+    }
+    return try {
+        val arr = JSONArray(s); val out = ArrayList<Cfg>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(Cfg(o.optString("host"), o.optString("user"), o.optString("pass"), o.optString("ext", "m3u8"), o.optString("name"),
+                o.optString("kind", "xtream"), o.optString("mac")))
+        }
+        out
+    } catch (e: Exception) { emptyList() }
+}
+

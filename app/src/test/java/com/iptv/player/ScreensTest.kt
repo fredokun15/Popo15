@@ -101,6 +101,8 @@ class ScreensTest {
         rule.mainClock.autoAdvance = false
         rule.setContent { NeoTheme { PlayerScreen(Ch("Désert rouge", "http://img/p1", "Action", "http://127.0.0.1:1/movie/u/p/11.mp4"), true, cfg, plot = "Une géologue traverse seule trois cents kilomètres de dunes.", urlFor = { Thread.sleep(8000); null }, onBack = {}) } }
         rule.mainClock.advanceTimeBy(600)
+        rule.onRoot().performTouchInput { click() }
+        rule.mainClock.advanceTimeBy(600)
         rule.onNodeWithContentDescription("Retour").assertExists()
         shot("lecteur", 200)
     }

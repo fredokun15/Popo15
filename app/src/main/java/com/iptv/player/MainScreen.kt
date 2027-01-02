@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,10 +21,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.border
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import androidx.media3.common.C
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -232,8 +243,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         ensureSection(sec)
     }
     fun openSection(force: Boolean = false) {
-        seriesData = null; selCat = ""; search = ""; previewCh = null
-        showSearch = false; searchByActor = false; actorTitles = emptySet()   // la recherche ne traîne pas d'une page à l'autre
+        seriesData = null; selCat = ""; previewCh = null
         if (section == "home" && force) listOf("vod", "series").forEach { ensureSection(it, true) }
         else ensureSection(curSec, force)
     }
@@ -331,8 +341,8 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         }
     }
     // Recherche par acteur (via TMDB), avec anti-rebond
-    LaunchedEffect(search, searchByActor, section) {
-        if (searchByActor && section != "live" && search.trim().length >= 2) {
+    LaunchedEffect(search, searchByActor) {
+        if (searchByActor && search.trim().length >= 2) {
             val key = loadTmdbKey(ctx)
             if (key.isBlank()) { actorTitles = emptySet(); actorSearching = false; return@LaunchedEffect }
             actorSearching = true
@@ -340,6 +350,31 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             val res = withContext(Dispatchers.IO) { Trending.actorTitles(ctx, key, search.trim()) }
             actorTitles = res; actorSearching = false
         } else { actorTitles = emptySet(); actorSearching = false }
+    }
+    // Recherche plein écran : dans tous les catalogues déjà en mémoire, calculée hors de l'affichage
+    val query = search.trim()
+    var hits by remember { mutableStateOf<List<SearchBlock>>(emptyList()) }
+    var hitsFor by remember { mutableStateOf("") }          // saisie à laquelle correspondent les résultats
+    var searchPick by remember { mutableStateOf("") }       // puce d'affinage : "", type ou "src:n"
+    var searchMore by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val searchScroll = rememberLazyListState()
+    LaunchedEffect(showSearch, query.length >= 2, searchByActor, reloadKey) {
+        if (showSearch && query.length >= 2) (if (searchByActor) listOf("vod", "series") else listOf("live", "vod", "series")).forEach { ensureSection(it) }
+    }
+    LaunchedEffect(query, searchByActor) { searchPick = ""; searchMore = emptySet(); if (hits.isNotEmpty()) searchScroll.scrollToItem(0) }
+    LaunchedEffect(showSearch, query, searchByActor, actorTitles, memCache["live"], memCache["vod"], memCache["series"]) {
+        if (!showSearch || query.length < 2) { hits = emptyList(); hitsFor = ""; return@LaunchedEffect }
+        kotlinx.coroutines.delay(300)
+        val lists = listOf("live", "vod", "series").map { it to (memCache[it] ?: emptyList()) }
+        val byActor = searchByActor; val titles = actorTitles
+        hits = withContext(Dispatchers.Default) {
+            lists.filter { !byActor || it.first != "live" }.mapNotNull { (sec, l) ->
+                val found = l.filter { (if (byActor) it.nk in titles else it.name.contains(query, true)) && !(sec == "live" && isDivider(it.name)) }
+                val bySrc = found.groupBy { it.srcIdx }.toSortedMap().map { (i, c) -> i to c.groupBy { it.nk.ifEmpty { it.name } }.values.toList() }
+                if (bySrc.isEmpty()) null else SearchBlock(sec, bySrc)
+            }
+        }
+        hitsFor = "$byActor|$query"
     }
     var pendingCat by remember { mutableStateOf("") }
     LaunchedEffect(section, reloadKey) { openSection(); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
@@ -527,28 +562,12 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             Text(when (section) { "live" -> "Live TV"; "vod" -> "Films"; "series" -> "Séries"; "foot" -> "Foot"; else -> "" },
                 color = Color.White, fontSize = 30.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
             if (section == "vod" || section == "series") NeoIconBtn(Ic.Spark, "Découverte") { discover = true }
+            if (section != "foot") NeoIconBtn(Ic.Search, "Rechercher", tint = Neo.Cyan) { showSearch = true }
             if (section != "foot" && !isHome) {
-                NeoIconBtn(Ic.Search, "Rechercher", tint = if (showSearch) Neo.Ink else Neo.Cyan, fill = if (showSearch) Neo.Cyan else Color(0xD90E1320)) { showSearch = !showSearch; if (!showSearch) search = "" }
                 NeoIconBtn(Ic.Sort, "Régler les catégories", tint = Neo.Ink, fill = Neo.Yellow) { showCatSettings = true }
             }
             NeoIconBtn(Ic.Refresh, "Actualiser") { openSection(force = true) }
             if (!wide) NeoIconBtn(Ic.Settings, "Réglages") { onManageSources() }
-        }
-        if (showSearch && section != "foot" && section != "home") {
-            OutlinedTextField(
-                search, { search = it },
-                label = { Text(if (searchByActor) "Nom d'un acteur…" else if (selCat.isEmpty()) "Rechercher…" else "Rechercher dans ${catLabel(selCat)}…") },
-                singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-            if (section == "vod" || section == "series") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    NeoChip("Titre", !searchByActor) { searchByActor = false }
-                    NeoChip("Acteur", searchByActor) { searchByActor = true }
-                    if (actorSearching) { Spacer(Modifier.width(6.dp)); CircularProgressIndicator(Modifier.size(12.dp), color = Color(0xFF22E5FF), strokeWidth = 2.dp) }
-                    if (searchByActor && loadTmdbKey(ctx).isBlank())
-                        Text("Clé TMDB requise (réglages)", color = Color(0xFFFF8A80), fontSize = 10.sp, modifier = Modifier.padding(start = 8.dp))
-                }
-            }
         }
         if (catalogLoading) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -707,14 +726,12 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                 })
 
             // ----- Centre ----- (mémorisé : évite de refiltrer/regrouper à chaque image)
-            val railsMode = (section == "vod" || section == "series") && selCat.isEmpty() && search.isEmpty() && !showFavOnly
-            val groups = remember(srcItems, hiddenCats, selCat, showFavOnly, search, favCh, searchByActor, actorTitles, railsMode) {
+            val railsMode = (section == "vod" || section == "series") && selCat.isEmpty() && !showFavOnly
+            val groups = remember(srcItems, hiddenCats, selCat, showFavOnly, favCh, railsMode) {
                 if (railsMode) emptyList() else srcItems.filter {
                     it.group !in hiddenCats &&
                         (selCat.isEmpty() || it.group == selCat) &&
-                        (!showFavOnly || favKey(it) in favCh) &&
-                        (if (searchByActor) (actorTitles.isNotEmpty() && it.nk in actorTitles)
-                         else it.name.contains(search, true))
+                        (!showFavOnly || favKey(it) in favCh)
                 }.groupBy { if (isLive && isDivider(it.name)) "#" + it.name else it.nk }.values.toList()
             }
             val reps = remember(groups) { groups.map { it[0] }.filter { !isLive || !isDivider(it.name) } }
@@ -852,6 +869,15 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         body(Modifier.weight(1f).fillMaxWidth())
         NeoBottomBar(section) { section = it }
     }
+    // Par-dessus l'écran en cours, qui reste en place dessous
+    if (showSearch) SearchScreen(
+        search, { search = it }, searchByActor, { searchByActor = it }, actorSearching, noKey = searchByActor && loadTmdbKey(ctx).isBlank(),
+        hits = hits, ready = hitsFor == "$searchByActor|$query" && !actorSearching, pick = searchPick, onPick = { searchPick = it }, more = searchMore, onMore = { searchMore = searchMore + it },
+        loading = (if (searchByActor) listOf("vod", "series") else listOf("live", "vod", "series")).filter { doneSecs[it] != true },
+        failed = listOf("live", "vod", "series").filter { secErrors[it] != null },
+        sourceName = { i -> sources.getOrNull(i)?.name?.ifEmpty { null } ?: "Source ${i + 1}" }, state = searchScroll,
+        onOpen = { sec, g, reps -> if (sec == "live") openPlayer(g[0], reps, g.takeIf { it.size > 1 }) else onItem(g[0], reps, g) },
+        onClose = { showSearch = false; search = ""; searchByActor = false })
     }
 }
 
@@ -881,4 +907,97 @@ fun isFranco(name: String): Boolean {
 fun isAdult(name: String): Boolean {
     val n = name.uppercase()
     return listOf("XXX", "ADULT", "ADULTE", "PORN", "+18", "18+", "SEXE", "EROTIC", "ÉROTIQUE", "PLAYBOY", "BRAZZERS", "NSFW").any { n.contains(it) }
+}
+
+/* ---------------- Recherche plein écran ---------------- */
+// Résultats d'un type : par playlist, une ligne par titre (ses qualités regroupées)
+class SearchBlock(val sec: String, val bySrc: List<Pair<Int, List<List<Ch>>>>)
+private val SEARCH_TITLES = mapOf("live" to "Chaînes", "vod" to "Films", "series" to "Séries")
+private const val SEARCH_CAP = 40
+
+@Composable
+fun SearchScreen(
+    text: String, onText: (String) -> Unit, byActor: Boolean, onMode: (Boolean) -> Unit, actorBusy: Boolean, noKey: Boolean,
+    hits: List<SearchBlock>, ready: Boolean, pick: String, onPick: (String) -> Unit, more: Set<String>, onMore: (String) -> Unit,
+    loading: List<String>, failed: List<String>, sourceName: (Int) -> String, state: androidx.compose.foundation.lazy.LazyListState,
+    onOpen: (String, List<Ch>, List<Ch>) -> Unit, onClose: () -> Unit
+) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+        val focus = remember { FocusRequester() }
+        val keyboard = LocalSoftwareKeyboardController.current
+        val start = remember { text.isEmpty() }   // de retour d'une fiche, le clavier ne se rouvre pas
+        LaunchedEffect(Unit) { if (start) { kotlinx.coroutines.delay(150); try { focus.requestFocus() } catch (_: Exception) {}; keyboard?.show() } }
+        Column(Modifier.fillMaxSize().background(Neo.Bg).padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                NeoIconBtn(Ic.Back, "Retour", size = 48.dp) { onClose() }
+                OutlinedTextField(
+                    text, onText, label = { Text(if (byActor) "Nom d'un acteur" else "Chaîne, film ou série") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    modifier = Modifier.weight(1f).padding(start = 10.dp).focusRequester(focus)
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                NeoChip("Titre", !byActor, tall = true) { onMode(false) }
+                NeoChip("Acteur", byActor, tall = true) { onMode(true) }
+                if (actorBusy) CircularProgressIndicator(Modifier.size(16.dp), color = Neo.Cyan, strokeWidth = 2.dp)
+                if (noKey) Text("Clé TMDB requise (réglages)", color = Color(0xFFFF8A80), fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
+            }
+            val query = text.trim()
+            if (query.length < 2) { Text("Tape au moins 2 lettres.", color = Neo.Dim, fontSize = 15.sp, modifier = Modifier.padding(12.dp)); return@Column }
+            val srcs = remember(hits) { hits.flatMap { b -> b.bySrc.map { it.first } }.distinct().sorted() }
+            val refine = hits.size > 1 || srcs.size > 1
+            val sel = if (refine && (hits.any { it.sec == pick } || srcs.any { "src:$it" == pick })) pick else ""
+            if (refine) LazyRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                item { NeoChip("Tous", sel.isEmpty(), tall = true) { onPick("") } }
+                if (hits.size > 1) items(hits) { b -> NeoChip(SEARCH_TITLES[b.sec] ?: b.sec, sel == b.sec, tall = true) { onPick(b.sec) } }
+                if (srcs.size > 1) items(srcs) { i -> NeoChip(sourceName(i), sel == "src:$i", tall = true) { onPick("src:$i") } }
+            }
+            if (loading.isNotEmpty()) Text(loading.joinToString("  ") { "Chargement des ${SEARCH_TITLES[it]?.lowercase()}…" }, color = Neo.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+            failed.filter { it !in loading && (!byActor || it != "live") }.forEach { Text("${SEARCH_TITLES[it]} : catalogue indisponible", color = Color(0xFFFF8A80), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, start = 4.dp)) }
+            if (hits.isEmpty()) {
+                if (!noKey) Text(
+                    when { !ready -> "Recherche…"; loading.isNotEmpty() -> "Rien pour l'instant, le catalogue charge encore."; else -> "Rien pour « $query »" },
+                    color = Neo.Soft, fontSize = 16.sp, modifier = Modifier.padding(12.dp)
+                )
+                return@Column
+            }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = state, contentPadding = PaddingValues(bottom = 20.dp)) {
+                hits.filter { sel.isEmpty() || sel.startsWith("src:") || it.sec == sel }.forEach { b ->
+                    val parts = b.bySrc.filter { !sel.startsWith("src:") || "src:${it.first}" == sel }
+                    if (parts.isNotEmpty()) {
+                        item { RailTitle("${SEARCH_TITLES[b.sec]} · ${parts.sumOf { it.second.size }}", null) }
+                        parts.forEach { (src, groups) ->
+                            val id = "${b.sec}|$src"
+                            val reps = groups.map { it[0] }
+                            item { Text(sourceName(src), color = srcColor(src), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 2.dp)) }
+                            items(if (id in more) groups else groups.take(SEARCH_CAP)) { g -> SearchRow(g[0]) { onOpen(b.sec, g, reps) } }
+                            if (groups.size > SEARCH_CAP && id !in more) item {
+                                Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { NeoButton("Voir plus (${groups.size - SEARCH_CAP})", big = true) { onMore(id) } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchRow(ch: Ch, onClick: () -> Unit) {
+    val shape = cutShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp).tvFocus(shape).clip(shape).background(Neo.Panel)
+            .clickable { onClick() }.heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(46.dp).clip(cutShape(8.dp)).background(Neo.Card), contentAlignment = Alignment.Center) {
+            if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            else NeoIcon(if (ch.seriesId != null) Ic.Series else if (kindOf(ch) == "vod") Ic.Film else Ic.Live, 20.dp, Neo.Line)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(remember(ch.name) { shownName(ch.name).title }, color = Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (ch.group.isNotEmpty()) Text(catLabel(ch.group), color = Neo.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }

@@ -23,6 +23,9 @@ object EpgStore {
     private fun now(l: List<Prog>?): Prog? { val t = System.currentTimeMillis(); return l?.firstOrNull { it.start <= t && t < it.stop } }
     private fun next(l: List<Prog>?): Prog? { val t = System.currentTimeMillis(); return l?.filter { it.start >= t }?.minByOrNull { it.start } }
 
+    // Programme en cours avec ses horaires
+    fun cur(src: Int, epgId: String): Prog? = if (epgId.isBlank()) null else now(loaded[src]?.get(epgId)) ?: now(extra[src]?.get(epgId))
+
     // Le guide de la playlist passe toujours en premier ; le secours ne sert que s'il n'a rien en cours
     fun nowNext(src: Int, epgId: String): Pair<String?, String?> {
         if (epgId.isBlank()) return null to null

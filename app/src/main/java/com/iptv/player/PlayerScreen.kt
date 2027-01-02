@@ -39,6 +39,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -64,15 +65,21 @@ import kotlinx.coroutines.withContext
 fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = null, qualities: List<Ch>? = null, liveCats: List<Pair<String, List<Ch>>>? = null, favUrls: Set<String> = emptySet(), plot: String = "", urlFor: (Ch) -> String? = { it.url }, liveVariants: (Ch) -> List<Ch> = { emptyList() }, onFav: (Ch) -> Unit = {}, onNext: (Ch) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     val activity = remember { ctx.findActivity() }
-    var uiVisible by remember { mutableStateOf(true) }
-    var menu by remember { mutableStateOf("") } // "", "quality", "subs", "audio"
+    var uiVisible by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf("") } // "", "quality", "info", "more", "subs", "audio"
+    // Télécommande : bouton choisi dans la barre (0 = actions, 1 = lecture VOD) et ligne choisie dans un panneau
+    var barRow by remember { mutableIntStateOf(0) }
+    var barSel by remember { mutableIntStateOf(0) }
+    var panelSel by remember { mutableIntStateOf(0) }
+    var dpad by remember { mutableStateOf(false) }
+    var clock by remember { mutableStateOf("") }
     var tracksVer by remember { mutableIntStateOf(0) }
     var showChanList by remember { mutableStateOf(false) }
     var chanSel by remember { mutableIntStateOf(0) }
     var curList by remember { mutableStateOf(playlist) }
     var curCatName by remember { mutableStateOf(ch.group) }
     var showCatPick by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(true) }
+    var paused by remember { mutableStateOf(false) }
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(0L) }
     val focusReq = remember { FocusRequester() }
@@ -83,7 +90,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var curQualities by remember { mutableStateOf(if (resumable) qualities ?: emptyList() else liveVariants(ch)) }
     var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var epgDesc by remember { mutableStateOf<String?>(null) }
-    var nameFlash by remember { mutableStateOf(true) }
+    var nameFlash by remember { mutableStateOf(false) }
     val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     val scope = rememberCoroutineScope()
@@ -92,7 +99,6 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var lastErr by remember { mutableStateOf("Lecture impossible.") }
     var failTick by remember { mutableIntStateOf(0) }
     var recovery by remember { mutableIntStateOf(0) }
-    var showInfo by remember { mutableStateOf(false) }
     var subScale by remember { mutableStateOf(loadSubScale(ctx)) }
 
     fun loadMedia(target: Ch) {
@@ -123,16 +129,18 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     }
     fun playCh(target: Ch) {
         savePosOf(curCh)
+        nameFlash = target.nk != curCh.nk || target.nk.isBlank()   // pas de rappel du nom pour un simple changement de qualité
         curCh = target
         if (!resumable) curQualities = liveVariants(target)
         onNext(target)
-        nameFlash = true
         recovery = 0
         loadMedia(target)
     }
+    // Place de la chaîne en cours, même si on lit une autre de ses qualités
+    fun placeIn(l: List<Ch>): Int = l.indexOfFirst { it.url == curCh.url }.let { i -> if (i >= 0 || curCh.nk.isBlank()) i else l.indexOfFirst { it.nk == curCh.nk } }
     fun zap(delta: Int) {
         val list = curList ?: return
-        val idx = list.indexOfFirst { it.url == curCh.url }
+        val idx = placeIn(list)
         if (idx < 0) return
         val ni = idx + delta
         if (ni in list.indices) playCh(list[ni])
@@ -167,18 +175,24 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             epgDesc = EpgStore.nowDesc(curCh.srcIdx, curCh.epgId)
         } else { epg = null; epgDesc = null }
     }
+    // Le programme a pu changer depuis l'ouverture de la chaîne
+    LaunchedEffect(uiVisible) {
+        if (uiVisible && !resumable && curCh.epgId.isNotEmpty()) { epg = EpgStore.nowNext(curCh.srcIdx, curCh.epgId); epgDesc = EpgStore.nowDesc(curCh.srcIdx, curCh.epgId) }
+    }
     // Affiche puis masque le nom de la chaîne à chaque changement
-    LaunchedEffect(curCh.url, nameFlash) { if (nameFlash) { kotlinx.coroutines.delay(2800); nameFlash = false } }
+    LaunchedEffect(curCh.url, nameFlash) { if (nameFlash) { kotlinx.coroutines.delay(1000); nameFlash = false } }
     // Position de lecture pour la barre de progression (VOD)
     LaunchedEffect(Unit) {
+        val hm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE)
         while (true) {
+            clock = hm.format(java.util.Date())
             posMs = player.currentPosition
             durMs = player.duration.coerceAtLeast(0L)
             kotlinx.coroutines.delay(500)
         }
     }
     // Masquage auto des contrôles après quelques secondes
-    LaunchedEffect(uiVisible, menu, showChanList) {
+    LaunchedEffect(uiVisible, menu, showChanList, barRow, barSel) {
         if (uiVisible && menu == "" && !showChanList) { kotlinx.coroutines.delay(4500); uiVisible = false }
     }
 
@@ -195,7 +209,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 failTick++
             }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksVer++ }
-            override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
+            override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) { paused = !ready }
         }
         player.addListener(l)
         onDispose { player.removeListener(l) }
@@ -263,14 +277,61 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             if (prevOrientation != null) activity?.requestedOrientation = prevOrientation
         }
     }
-    BackHandler(enabled = showChanList || menu != "" || uiVisible) {
+    fun openBar() { menu = ""; barRow = 0; barSel = 0; uiVisible = true }
+    fun openList() {
+        val l = curList ?: return
+        if (l.size > 1) { chanSel = placeIn(l).coerceAtLeast(0); menu = ""; uiVisible = false; showChanList = true }
+    }
+    fun openPanel(m: String) { panelSel = if (m == "quality") curQualities.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0) else 0; menu = if (menu == m) "" else m }
+    fun playPause() { if (player.playWhenReady) player.pause() else player.play() }
+    fun jump(d: Long) { player.seekTo((player.currentPosition + d).coerceAtLeast(0L)) }
+    fun resNow(): String? { val vs = player.videoSize; val vf = player.videoFormat; return if (vs.height > 0) resShort(vs.width, vs.height) else resShort(vf?.width ?: 0, vf?.height ?: 0) }
+    // Panneau, liste, barre, puis sortie
+    fun goBack() {
         when {
-            showChanList -> showChanList = false
             menu != "" -> menu = ""
-            else -> uiVisible = false
+            showChanList -> showChanList = false
+            uiVisible -> uiVisible = false
+            else -> onBack()
         }
     }
-    BackHandler(enabled = !(showChanList || menu != "" || uiVisible)) { onBack() }
+    fun barActions(): List<BarAction> = buildList {
+        if ((curList?.size ?: 0) > 1) {
+            add(BarAction(Ic.List, "Chaînes") { openList() })
+            add(BarAction(Ic.Prev, "Préc.") { zap(-1) })
+            add(BarAction(Ic.Next, "Suiv.") { zap(1) })
+        }
+        add(BarAction(Ic.Quality, "Qualité" + (if (curQualities.size > 1) resNow()?.let { " · $it" } ?: "" else " · Auto"), menu == "quality") { openPanel("quality") })
+        add(BarAction(Ic.Info, "Infos", menu == "info") { openPanel("info") })
+        add(BarAction(Ic.Plus, "Plus", menu == "more" || menu == "audio" || menu == "subs") { openPanel("more") })
+    }
+    fun vodActions(): List<BarAction> = if (!resumable) emptyList() else listOf(
+        BarAction(Ic.Rewind, "-10 s") { jump(-10000) },
+        BarAction(if (paused) Ic.Play else Ic.Pause, if (paused) "Lecture" else "Pause") { playPause() },
+        BarAction(Ic.Forward, "+10 s") { jump(10000) },
+        BarAction(Ic.Restart, "Recommencer") { player.seekTo(0) },
+        BarAction(Ic.Next, "Passer l'intro") { jump(85000) }
+    )
+    // Lignes du panneau ouvert (vide pour Infos, ou Qualité avec une seule version)
+    fun panelLines(): List<Pair<String, () -> Unit>> = when (menu) {
+        "quality" -> if (curQualities.size > 1) curQualities.map { q -> qualityLabel(q) to { playCh(q); menu = "" } } else emptyList()
+        "subs" -> listOf("Désactivés" to { selectTrack(C.TRACK_TYPE_TEXT, null, 0); menu = "" }) +
+            trackList(C.TRACK_TYPE_TEXT).map { t -> t.first to { selectTrack(C.TRACK_TYPE_TEXT, t.second, t.third); menu = "" } }
+        "audio" -> trackList(C.TRACK_TYPE_AUDIO).map { t -> t.first to { selectTrack(C.TRACK_TYPE_AUDIO, t.second, t.third); menu = "" } }
+        "more" -> buildList<Pair<String, () -> Unit>> {
+            if (!resumable) add((if (paused) "Reprendre la lecture" else "Mettre en pause") to { playPause(); menu = "" })
+            add("Format : ${resizeLabels[resize]}" to { resize = (resize + 1) % resizeModes.size })
+            add("Taille du texte : ${when { subScale < 1.2f -> "normale"; subScale < 1.6f -> "grande"; else -> "très grande" }}" to {
+                subScale = when { subScale < 1.2f -> 1.4f; subScale < 1.6f -> 1.8f; else -> 1f }; saveSubScale(ctx, subScale)
+            })
+            if (trackList(C.TRACK_TYPE_AUDIO).size > 1) add("Audio" to { panelSel = 0; menu = "audio" })
+            if (trackList(C.TRACK_TYPE_TEXT).isNotEmpty()) add("Sous-titres" to { panelSel = 0; menu = "subs" })
+            if (curCh.url != null) add((if (favKey(curCh) in favUrls) "Retirer des favoris" else "Ajouter aux favoris") to { onFav(curCh) })
+        }
+        else -> emptyList()
+    }
+    fun retry() { recovery = 0; playError = null; loadMedia(curCh) }
+    BackHandler { goBack() }
     LaunchedEffect(hud) { if (hud.isNotEmpty()) { kotlinx.coroutines.delay(800); hud = "" } }
 
     LaunchedEffect(Unit) { try { focusReq.requestFocus() } catch (_: Exception) {} }
@@ -279,40 +340,46 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             .focusRequester(focusReq).focusable()
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) false
-                else when {
+                else if (e.key == Key.MediaPlayPause) { playPause(); true }
+                else { dpad = true; when {
                     showChanList && curList != null -> when (e.key) {
                         Key.DirectionUp -> { chanSel = (chanSel - 1).coerceAtLeast(0); true }
                         Key.DirectionDown -> { chanSel = (chanSel + 1).coerceAtMost(curList!!.size - 1); true }
                         Key.DirectionCenter, Key.Enter -> { curList!!.getOrNull(chanSel)?.let { playCh(it) }; true }
-                        Key.DirectionLeft, Key.Back -> { showChanList = false; true }
+                        Key.DirectionLeft -> { showChanList = false; true }
                         else -> false
                     }
-                    menu != "" -> when (e.key) {
-                        Key.DirectionUp, Key.Back -> { menu = ""; true }
-                        else -> false
-                    }
-                    else -> when (e.key) {
-                        Key.DirectionLeft -> {
-                            curList?.let { l ->
-                                if (l.size > 1) {
-                                    chanSel = l.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0)
-                                    showChanList = true
-                                }
-                            }
-                            true
-                        }
+                    !uiVisible -> when (e.key) {
+                        Key.DirectionLeft -> { zap(-1); true }
                         Key.DirectionRight -> { zap(1); true }
-                        Key.DirectionCenter, Key.Enter, Key.DirectionDown -> { uiVisible = true; true }
+                        Key.DirectionUp -> { openList(); true }
+                        Key.DirectionCenter, Key.Enter -> { if (playError != null) retry() else openBar(); true }
+                        Key.DirectionDown -> { openBar(); true }
                         else -> false
                     }
-                }
+                    panelLines().isNotEmpty() -> { val l = panelLines(); when (e.key) {
+                        Key.DirectionUp -> { panelSel = (panelSel - 1).coerceAtLeast(0); true }
+                        Key.DirectionDown -> { panelSel = (panelSel + 1).coerceAtMost(l.size - 1); true }
+                        Key.DirectionCenter, Key.Enter -> { l.getOrNull(panelSel)?.second?.invoke(); true }
+                        Key.DirectionLeft, Key.DirectionRight -> true
+                        else -> false
+                    } }
+                    else -> { val l = if (barRow == 1) vodActions() else barActions(); when (e.key) {
+                        Key.DirectionLeft -> { barSel = (barSel - 1).coerceAtLeast(0); true }
+                        Key.DirectionRight -> { barSel = (barSel + 1).coerceAtMost(l.size - 1); true }
+                        Key.DirectionUp -> { if (resumable) { if (barRow == 0) { barRow = 1; barSel = 1 } } else openList(); true }
+                        Key.DirectionDown -> { if (barRow == 1) { barRow = 0; barSel = 0 }; true }
+                        Key.DirectionCenter, Key.Enter -> { l.getOrNull(barSel)?.run?.invoke(); true }
+                        else -> false
+                    } }
+                } }
             }
             .onSizeChanged { boxW = it.width; boxH = it.height }
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = {
                         if (showChanList) { showChanList = false }
-                        else { uiVisible = !uiVisible; if (!uiVisible) menu = "" }
+                        else { dpad = false; if (uiVisible) { uiVisible = false; menu = "" } else openBar() }
                     },
                     onDoubleTap = { offset ->
                         val d = if (offset.x < boxW / 2f) -10000L else 10000L
@@ -361,65 +428,39 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             ) {
                 Text(playError!!, color = Color.White, fontSize = 15.sp)
                 Spacer(Modifier.height(12.dp))
-                PillButton("Réessayer", filled = true) { recovery = 0; playError = null; loadMedia(curCh) }
+                PillButton("Réessayer", filled = true) { retry() }
             }
         }
-        // Contrôle central lecture/pause + saut (overlay perso)
-        if (uiVisible && !showChanList && playError == null) {
-            Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-                CircleBtn(Ic.Rewind, "Reculer de 10 s", 54) { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0L)) }
-                Spacer(Modifier.width(28.dp))
-                CircleBtn(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) "Pause" else "Lecture", 76, primary = true) { if (player.isPlaying) player.pause() else player.play() }
-                Spacer(Modifier.width(28.dp))
-                CircleBtn(Ic.Forward, "Avancer de 10 s", 54) { player.seekTo(player.currentPosition + 10000) }
-            }
-        }
+        // Gros bouton, seulement quand la lecture est vraiment en pause
+        if (paused && playError == null && !showChanList && menu == "")
+            Box(Modifier.align(Alignment.Center)) { CircleBtn(Ic.Play, "Lecture", 76, primary = true) { player.play() } }
+        val prog = remember(curCh.srcIdx, curCh.epgId, epg, uiVisible) { if (resumable) null else EpgStore.cur(curCh.srcIdx, curCh.epgId) }
+        val hours = remember(prog) { prog?.let { p -> val f = java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE); f.format(java.util.Date(p.start)) + " – " + f.format(java.util.Date(p.stop)) } }
+        val title = remember(curCh.name) { shownName(curCh.name).title }
         if (uiVisible) {
-            val favTop = favKey(curCh) in favUrls
-            // Dégradé haut pour la lisibilité
             Box(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(160.dp)
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(96.dp)
                     .background(Brush.verticalGradient(0f to Color(0xCC000000), 1f to Color.Transparent))
             )
-            // Infos + affiche + description, en haut à gauche
-            Row(
-                Modifier.align(Alignment.TopStart).fillMaxWidth(0.70f).padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                CircleBtn(Ic.Back, "Retour", 42) { onBack() }
-                Spacer(Modifier.width(8.dp))
-                if (curCh.logo.isNotEmpty())
-                    Box(Modifier.size(44.dp).clip(cutShape(8.dp)).background(Color(0x33000000))) {
-                        AsyncImage(model = curCh.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    }
+            // Une seule ligne : retour, logo, nom, programme et horaire ; résolution et heure à droite
+            Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircleBtn(Ic.Back, "Retour", 42) { goBack() }
                 Spacer(Modifier.width(10.dp))
-                Column {
-                    Text(curCh.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    val sub = epg?.first
-                    if (!sub.isNullOrBlank()) Text(sub, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    else if (curCh.group.isNotEmpty()) Text(catLabel(curCh.group), color = Color(0xFFB9C2CE), fontSize = 12.sp, maxLines = 1)
-                    // Description du programme (EPG en live, synopsis en VOD/série) quand dispo
-                    val desc = if (plot.isNotBlank()) plot else epgDesc
-                    if (!desc.isNullOrBlank()) Text(desc, color = Color(0xFFCAD4E0), fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3, modifier = Modifier.padding(top = 4.dp))
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    if (curCh.logo.isNotEmpty()) {
+                        AsyncImage(model = curCh.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.size(38.dp))
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    val now = epg?.first
+                    if (!now.isNullOrBlank()) {
+                        Text(now, color = Neo.Soft, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.4f, fill = false).padding(start = 12.dp))
+                        if (hours != null) Text(hours, color = Neo.Dim, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(start = 10.dp))
+                    }
                 }
-            }
-            // Pastilles résolution / FPS / audio + favori, en haut à droite
-            Row(Modifier.align(Alignment.TopEnd).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                val _tick = posMs
-                val vs = player.videoSize; val vf = player.videoFormat; val af = player.audioFormat
-                val badges = buildList {
-                    (if (vs.width > 0 && vs.height > 0) "${vs.width}x${vs.height}" else resShort(vf?.width ?: 0, vf?.height ?: 0))?.let { add(it) }
-                    vf?.frameRate?.takeIf { it > 0f }?.let { add("${it.toInt()} FPS") }
-                    af?.channelCount?.takeIf { it > 0 }?.let { add(channelsLabel(it).uppercase()) }
-                }
-                badges.forEach { b ->
-                    Box(
-                        Modifier.padding(start = 6.dp).clip(cutShape(10.dp)).background(Color(0x4D000000))
-                            .border(1.dp, Color(0x59FFFFFF), cutShape(10.dp)).padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) { Text(b, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                }
-                if (curCh.url != null)
-                    Box(Modifier.padding(start = 8.dp)) { CircleBtn(if (favTop) Ic.HeartOn else Ic.Heart, "Favori", 42, tint = if (favTop) Neo.Pink else Color.White) { onFav(curCh) } }
+                val tick = posMs   // la résolution arrive après le début de la lecture
+                remember(tick, tracksVer) { resNow() }?.let { ResBadge(it) }
+                Text(clock, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp))
             }
         }
         if (hud.isNotEmpty()) {
@@ -429,27 +470,18 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) { Text(hud, color = Color.White, fontSize = 18.sp) }
         }
-        // EPG (programme en cours / suivant) + nom de la chaîne + playlist (éphémère, quand les contrôles sont masqués)
-        if (!uiVisible && (nameFlash || epg?.first != null)) Box(
-            Modifier.align(Alignment.BottomStart).padding(16.dp)
-                .background(Color(0x99000000), cutShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+        // Changement de chaîne : logo et nom, une seconde
+        if (nameFlash && playError == null) Row(
+            Modifier.align(Alignment.Center).clip(cutShape(14.dp)).background(Color(0xCC07090D)).padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                if (nameFlash) {
-                    Text(curCh.name, color = Color.White, fontSize = 15.sp, maxLines = 1)
-                    if (curCh.sourceName.isNotBlank())
-                        Text("Playlist : ${curCh.sourceName}", color = Color(0xFF8B98A9), fontSize = 11.sp, maxLines = 1)
-                }
-                epg?.let { (now, next) ->
-                    if (now != null) {
-                        Text("En cours : $now", color = Color(0xFFDDDDDD), fontSize = 13.sp, maxLines = 1)
-                        if (next != null) Text("Ensuite : $next", color = Color(0xFFBBBBBB), fontSize = 12.sp, maxLines = 1)
-                    }
-                }
+            if (curCh.logo.isNotEmpty()) {
+                AsyncImage(model = curCh.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.size(44.dp))
+                Spacer(Modifier.width(12.dp))
             }
+            Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
-        // Liste des chaînes façon box TV (flèche gauche) : défile pendant que la lecture continue
+        // Liste des chaînes façon box TV (flèche haut) : défile pendant que la lecture continue
         if (showChanList && curList != null) {
             val list = curList!!
             Column(
@@ -521,22 +553,15 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         }
         // Menu du bas (OK / flèche bas / toucher l'écran)
         if (uiVisible) {
-            val tv = tracksVer
-            val subs = remember(tv) { trackList(C.TRACK_TYPE_TEXT) }
-            val auds = remember(tv) { trackList(C.TRACK_TYPE_AUDIO) }
+            val refresh = tracksVer + (posMs / 1000).toInt()   // pistes et résolution évoluent pendant la lecture
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC07090D))) {
-                if (menu == "quality" && curQualities.size > 1) {
-                    val qs = curQualities
-                    PlayerSubMenu(qs.map { qualityLabel(it) }, qs.indexOfFirst { it.url == curCh.url }) { i -> playCh(qs[i]); menu = "" }
+                val lines = remember(refresh, menu, curCh, curQualities, resize, subScale, paused, favUrls) { panelLines() }
+                if (lines.isNotEmpty())
+                    PlayerSubMenu(lines.map { it.first }, if (menu == "quality") curQualities.indexOfFirst { it.url == curCh.url } else -1, if (dpad) panelSel else -1) { i -> lines[i].second() }
+                else if (menu == "quality") Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Une seule version disponible", color = Color.White, fontSize = 15.sp)
+                    resNow()?.let { ResBadge(it) }
                 }
-                if (menu == "subs")
-                    PlayerSubMenu(listOf("Désactivés") + subs.map { it.first }, 0) { i ->
-                        if (i == 0) selectTrack(C.TRACK_TYPE_TEXT, null, 0)
-                        else { val t = subs[i - 1]; selectTrack(C.TRACK_TYPE_TEXT, t.second, t.third) }
-                        menu = ""
-                    }
-                if (menu == "audio")
-                    PlayerSubMenu(auds.map { it.first }, -1) { i -> val t = auds[i]; selectTrack(C.TRACK_TYPE_AUDIO, t.second, t.third); menu = "" }
                 if (menu == "info") {
                     val t = tracksVer; val p = posMs // rafraîchit le panneau pendant la lecture
                     val vf = remember(t, p) { player.videoFormat }
@@ -545,7 +570,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     val w = if (vs.width > 0) vs.width else vf?.width ?: 0
                     val h = if (vs.height > 0) vs.height else vf?.height ?: 0
                     val vbr = vf?.bitrate?.takeIf { it > 0 } ?: vf?.averageBitrate?.takeIf { it > 0 }
-                    val lines = buildList {
+                    val tech = buildList {
                         add("Résolution" to (if (w > 0 && h > 0) "$w × $h${resLabel(h)}" else "en cours…"))
                         codecName(vf?.sampleMimeType, vf?.codecs)?.let { add("Codec vidéo" to it) }
                         vf?.frameRate?.takeIf { it > 0f }?.let { add("Images/s" to "%.0f fps".format(it)) }
@@ -555,11 +580,20 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                         af?.sampleRate?.takeIf { it > 0 }?.let { add("Échantillonnage" to "${it / 1000f} kHz".replace(".0 kHz", " kHz")) }
                         add("Qualité" to qualityLabel(curCh))
                     }
-                    Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        Text("Infos du flux", color = Color(0xFF22E5FF), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 4.dp))
-                        lines.forEach { (k, v) ->
-                            Text("$k : $v", color = Color(0xFFD7E0EC), fontSize = 13.sp, modifier = Modifier.padding(vertical = 2.dp))
+                    Column(Modifier.widthIn(max = 760.dp).heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        val head = if (resumable) title else epg?.first
+                        if (!head.isNullOrBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(head, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            if (hours != null) Text(hours, color = Neo.Cyan, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(start = 12.dp))
+                        } else Text("Pas de programme pour cette chaîne", color = Neo.Soft, fontSize = 15.sp)
+                        if (prog != null && prog.stop > prog.start) {
+                            val done = ((System.currentTimeMillis() - prog.start).toFloat() / (prog.stop - prog.start)).coerceIn(0f, 1f)
+                            Box(Modifier.padding(vertical = 8.dp).fillMaxWidth().height(4.dp).background(Color(0x33FFFFFF))) { Box(Modifier.fillMaxWidth(done).fillMaxHeight().background(Neo.Cyan)) }
                         }
+                        if (!resumable) epg?.second?.let { Text("Ensuite : $it", color = Neo.Soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        val desc = if (resumable) plot else epgDesc
+                        if (!desc.isNullOrBlank()) Text(desc, color = Neo.Soft, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                        Text(tech.joinToString("  ·  ") { it.second.trim() }, color = Neo.Dim, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 10.dp))
                     }
                 }
                 // Barre de progression (VOD) ou statut EN DIRECT (Live)
@@ -584,35 +618,29 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                         Text(if (resumable) "Chargement…" else "En direct", color = Color.White, fontSize = 13.sp)
                     }
                 }
-                // Barre d'outils : icône + libellé
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    curList?.let { l ->
-                        if (l.size > 1) {
-                            PlayerTool(Ic.List, "Chaînes") { chanSel = l.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0); showChanList = true; uiVisible = false }
-                            PlayerTool(Ic.Prev, "Préc.") { zap(-1) }
-                            PlayerTool(Ic.Next, "Suiv.") { zap(1) }
-                        }
-                    }
-                    PlayerTool(Ic.Ratio, resizeLabels[resize]) { resize = (resize + 1) % resizeModes.size }
-                    PlayerTool(Ic.Info, "Infos", menu == "info") { menu = if (menu == "info") "" else "info" }
-                    PlayerTool(Ic.TextSize, "Taille du texte") { subScale = when { subScale < 1.2f -> 1.4f; subScale < 1.6f -> 1.8f; else -> 1f }; saveSubScale(ctx, subScale) }
-                    if (curQualities.size > 1)
-                        PlayerTool(Ic.Quality, "Qualité", menu == "quality") { menu = if (menu == "quality") "" else "quality" }
-                    if (auds.size > 1)
-                        PlayerTool(Ic.Audio, "Audio", menu == "audio") { menu = if (menu == "audio") "" else "audio" }
-                    if (subs.isNotEmpty())
-                        PlayerTool(Ic.Subs, "Sous-titres", menu == "subs") { menu = if (menu == "subs") "" else "subs" }
-                    if (resumable) {
-                        PlayerTool(Ic.Restart, "Recommencer") { player.seekTo(0) }
-                        PlayerTool(Ic.Forward, "Passer l'intro") { player.seekTo(player.currentPosition + 85000) }
-                    }
-                }
+                // Film ou série : commandes de lecture
+                if (resumable) ActionRow(vodActions(), if (dpad && barRow == 1 && lines.isEmpty()) barSel else -1)
+                ActionRow(remember(refresh, menu, curCh, curQualities, curList) { barActions() }, if (dpad && barRow == 0 && lines.isEmpty()) barSel else -1)
             }
         }
     }
+}
+
+class BarAction(val ic: Ic, val label: String, val active: Boolean = false, val run: () -> Unit)
+
+@Composable
+private fun ActionRow(actions: List<BarAction>, focus: Int) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        actions.forEachIndexed { i, a -> PlayerTool(a.ic, a.label, a.active, i == focus, a.run) }
+    }
+}
+
+@Composable
+private fun ResBadge(t: String) {
+    Box(
+        Modifier.padding(start = 10.dp).clip(cutShape(10.dp)).background(Color(0x4D000000))
+            .border(1.dp, Color(0x59FFFFFF), cutShape(10.dp)).padding(horizontal = 9.dp, vertical = 4.dp)
+    ) { Text(t, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
 }
 
 fun fmtT(ms: Long): String {
@@ -648,11 +676,12 @@ fun resShort(w: Int, h: Int): String? = if (h <= 0) null else when {
 }
 
 @Composable
-fun PlayerTool(ic: Ic, label: String, active: Boolean = false, onClick: () -> Unit) {
+fun PlayerTool(ic: Ic, label: String, active: Boolean = false, focused: Boolean = false, onClick: () -> Unit) {
     val shape = cutShape(12.dp)
     val fg = if (active) Neo.Ink else Color.White
     Row(
-        Modifier.tvFocus(shape).clip(shape).background(if (active) Neo.Cyan else Color.Transparent)
+        Modifier.padding(horizontal = 2.dp).clip(shape).background(if (active) Neo.Cyan else if (focused) Color(0x40FFFFFF) else Color.Transparent)
+            .border(if (focused) 3.dp else 0.dp, if (focused) Color.White else Color.Transparent, shape)
             .clickable { onClick() }.padding(horizontal = 13.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -667,19 +696,22 @@ fun CircleBtn(ic: Ic, label: String, sizeDp: Int, primary: Boolean = false, tint
     NeoIconBtn(ic, label, tint = if (primary) Neo.Ink else tint, fill = if (primary) Neo.Cyan else Color(0xB307080F), size = sizeDp.dp, onClick = onClick)
 
 @Composable
-fun PlayerSubMenu(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().background(Color(0xF20D1117)).padding(horizontal = 8.dp, vertical = 8.dp)
-    ) {
-        options.forEachIndexed { i, o ->
-            val sel = i == selected
-            Text(
-                o, color = if (sel) Neo.Ink else Color(0xFFCAD4E0), fontSize = 14.sp, maxLines = 1,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                    .clip(cutShape(10.dp))
-                    .background(if (sel) Color(0xFF22E5FF) else Color(0x14FFFFFF))
-                    .clickable { onPick(i) }.padding(horizontal = 16.dp, vertical = 11.dp)
-            )
+fun PlayerSubMenu(options: List<String>, selected: Int, focus: Int = -1, onPick: (Int) -> Unit) {
+    val state = rememberLazyListState()
+    LaunchedEffect(focus) { if (focus in options.indices) state.animateScrollToItem(focus) }
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 230.dp).background(Color(0xF20D1117)).padding(horizontal = 8.dp), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
+        itemsIndexed(options) { i, o ->
+            val sel = i == selected; val on = i == focus; val shape = cutShape(10.dp)
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(shape)
+                    .background(if (sel) Color(0xFF22E5FF) else if (on) Color(0x40FFFFFF) else Color(0x14FFFFFF))
+                    .border(if (on) 3.dp else 0.dp, if (on) Color.White else Color.Transparent, shape)
+                    .clickable { onPick(i) }.padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(o, color = if (sel) Neo.Ink else Color(0xFFCAD4E0), fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                if (sel) NeoIcon(Ic.Check, 15.dp, Neo.Ink)
+            }
         }
     }
 }

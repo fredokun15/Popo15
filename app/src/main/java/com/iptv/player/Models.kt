@@ -119,6 +119,10 @@ fun Context.catalogDir(): File = File(filesDir, "catalog").apply { if (!exists()
 fun saveTmdbKey(c: Context, k: String) { c.iptvPrefs().edit().putString("tmdb_key", k).apply() }
 fun loadTmdbKey(c: Context): String = c.iptvPrefs().getString("tmdb_key", "") ?: ""
 
+// Taille des sous-titres (multiplicateur)
+fun saveSubScale(c: Context, s: Float) { c.iptvPrefs().edit().putFloat("sub_scale", s).apply() }
+fun loadSubScale(c: Context): Float = c.iptvPrefs().getFloat("sub_scale", 1f)
+
 // Goûts pour la découverte : films aimés / pas pour moi (clé stable par contenu)
 fun tasteKey(ch: Ch): String = ch.streamId?.takeIf { it.isNotBlank() } ?: normKey(ch.name)
 fun loadTastes(c: Context): Pair<Set<String>, Set<String>> {

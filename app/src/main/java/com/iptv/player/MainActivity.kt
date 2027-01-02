@@ -93,6 +93,16 @@ import java.security.MessageDigest
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Chargeur d'images commun : cache mémoire + disque + fondu (défilement des affiches plus fluide)
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(this)
+                .crossfade(true)
+                .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                .memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+                .diskCache { coil.disk.DiskCache.Builder().directory(cacheDir.resolve("img_cache")).maxSizeBytes(250L * 1024 * 1024).build() }
+                .respectCacheHeaders(false)
+                .build()
+        )
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -909,6 +919,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             hiddenCats = allCats.filter { !isFranco(it) }.toSet(); saveHidden(ctx, section, hiddenCats); selCat = ""
                             if (section == "vod" || section == "series") allCats.forEach { if (it in hiddenCats) dropCat(it) else loadOneCat(it) }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        PillButton("🔞 Masquer les catégories adultes") {
+                            hiddenCats = hiddenCats + allCats.filter { isAdult(it) }; saveHidden(ctx, section, hiddenCats); selCat = ""
+                            if (section == "vod" || section == "series") allCats.forEach { if (it in hiddenCats) dropCat(it) }
+                        }
                         Spacer(Modifier.height(6.dp))
                         Text("Coche = visible · ▲▼ pour réordonner", color = Color(0xFF66738A), fontSize = 11.sp)
                         Spacer(Modifier.height(6.dp))
@@ -1449,6 +1464,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var failTick by remember { mutableIntStateOf(0) }
     var recovery by remember { mutableIntStateOf(0) }
     var showInfo by remember { mutableStateOf(false) }
+    var subScale by remember { mutableStateOf(loadSubScale(ctx)) }
 
     fun loadMedia(target: Ch) {
         scope.launch {
@@ -1698,7 +1714,10 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     playerViewRef = this
                 }
             },
-            update = { it.resizeMode = resizeModes[resize] },
+            update = {
+                it.resizeMode = resizeModes[resize]
+                it.subtitleView?.setFractionalTextSize(0.0533f * subScale)
+            },
             modifier = Modifier.fillMaxSize()
         )
         // Message d'erreur + bouton Réessayer (au centre)
@@ -1947,6 +1966,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     }
                     PlayerTool("⛶", resizeLabels[resize]) { resize = (resize + 1) % resizeModes.size }
                     PlayerTool("ⓘ", "Infos", menu == "info") { menu = if (menu == "info") "" else "info" }
+                    PlayerTool("Aa", "Sous-titres +") { subScale = when { subScale < 1.2f -> 1.4f; subScale < 1.6f -> 1.8f; else -> 1f }; saveSubScale(ctx, subScale) }
                     if (qualities != null && qualities.size > 1)
                         PlayerTool("🎚", "Qualité", menu == "quality") { menu = if (menu == "quality") "" else "quality" }
                     if (auds.size > 1)
@@ -1995,6 +2015,12 @@ fun isFranco(name: String): Boolean {
     val words = listOf("FRANCE", "FRANCAIS", "FRENCH", "BELGIQUE", "BELGE", "SUISSE", "QUEBEC")
     if (words.any { n.contains(it) }) return true
     return Regex("(^|[^A-Z])(FR|VF|VFF|VFQ|QC)([^A-Z]|$)").containsMatchIn(n)
+}
+
+// Catégories adultes (à masquer d'un bouton)
+fun isAdult(name: String): Boolean {
+    val n = name.uppercase()
+    return listOf("XXX", "ADULT", "ADULTE", "PORN", "+18", "18+", "SEXE", "EROTIC", "ÉROTIQUE", "PLAYBOY", "BRAZZERS", "NSFW").any { n.contains(it) }
 }
 
 // Résolution courte pour les badges (top-droite du lecteur, panneau infos)

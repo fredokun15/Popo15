@@ -535,8 +535,10 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         return
     }
     if (discover) {
-        val candidates = remember(items, likedKeys, dislikedKeys) {
-            items.filter { it.url != null && it.group.isNotEmpty() && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys }
+        // Calculée une seule fois, dès que le catalogue est présent : pas de re-mélange pendant le chargement
+        val candidates = remember(items.isNotEmpty()) {
+            if (items.isEmpty()) emptyList()
+            else items.filter { (it.url != null || it.seriesId != null) && it.group.isNotEmpty() && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys }
                 .groupBy { normKey(it.name) }.map { it.value[0] }.shuffled()
         }
         DiscoverScreen(
@@ -569,7 +571,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 SectionBtn("⚽ Foot", section == "foot") { section = "foot" }
             }
             Spacer(Modifier.width(6.dp))
-            if (section == "vod") NavIcon("✨") { discover = true }
+            if (section == "vod" || section == "series") NavIcon("✨") { discover = true }
             if (section != "foot" && section != "home") NavIcon("🔍") { showSearch = !showSearch; if (!showSearch) search = "" }
             NavIcon("↻") { loadSection(section, forceRefresh = true) }
             NavIcon("≡") { onManageSources() }
@@ -673,18 +675,18 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         }
         // Recommandations (VOD) : goûts notés + favoris + historique, 100% sur l'appareil
         val recoGroups = remember(items, recents, favCh, section, likedKeys, dislikedKeys) {
-            if (section != "vod" || items.isEmpty()) emptyList()
+            if ((section != "vod" && section != "series") || items.isEmpty()) emptyList()
             else {
                 val recUrls = recents.map { it.first }.toSet()
                 val score = HashMap<String, Int>()
                 items.forEach { ch ->
                     val u = ch.url
-                    if (ch.group.isNotEmpty() && u != null) {
+                    if (ch.group.isNotEmpty()) {
                         val k = tasteKey(ch)
                         if (k in likedKeys) score[ch.group] = (score[ch.group] ?: 0) + 4
                         if (k in dislikedKeys) score[ch.group] = (score[ch.group] ?: 0) - 2
-                        if (u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
-                        if (u in recUrls) score[ch.group] = (score[ch.group] ?: 0) + 1
+                        if (u != null && u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
+                        if (u != null && u in recUrls) score[ch.group] = (score[ch.group] ?: 0) + 1
                     }
                 }
                 val liked = score.filterValues { it > 0 }

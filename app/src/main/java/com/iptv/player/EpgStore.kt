@@ -53,10 +53,20 @@ object EpgStore {
                         "&password=" + URLEncoder.encode(cfg.pass, "UTF-8")
                     val c = URL(u).openConnection() as HttpURLConnection
                     c.connectTimeout = 15000; c.readTimeout = 60000
-                    c.inputStream.use { input -> f.outputStream().use { out -> input.copyTo(out) } }
+                    c.instanceFollowRedirects = true
+                    c.setRequestProperty("User-Agent", IPTV_UA)
+                    c.setRequestProperty("Accept", "application/xml,text/xml,*/*")
+                    // Télécharge dans un fichier temporaire, ne remplace le cache que si c'est valide
+                    val tmp = File(f.parentFile, f.name + ".tmp")
+                    c.inputStream.use { input -> tmp.outputStream().use { out -> input.copyTo(out) } }
+                    if (tmp.length() > 200L) { if (f.exists()) f.delete(); tmp.renameTo(f) } else tmp.delete()
                 } catch (_: Exception) {}
             }
-            if (f.exists()) loaded[src] = parse(f)
+            if (f.exists()) {
+                val parsed = parse(f)
+                if (parsed.isNotEmpty()) loaded[src] = parsed   // un guide vide/illisible ne bloque pas les prochains essais
+                else if (f.length() < 200L) f.delete()          // purge un cache corrompu pour re-télécharger au prochain essai
+            }
         } catch (_: Exception) {
         } finally {
             synchronized(busy) { busy.remove(src) }

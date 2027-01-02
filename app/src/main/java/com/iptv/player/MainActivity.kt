@@ -311,6 +311,36 @@ object Api {
         }
         return cats(cm) to list
     }
+    // Chargement paresseux : la liste des catégories, sans charger les titres
+    fun categoryList(ctx: Context, cfg: Cfg, section: String, refresh: Boolean): List<Cat> {
+        val action = if (section == "series") "get_series_categories" else "get_vod_categories"
+        val arr = JSONArray(api(ctx, cfg, action, refresh = refresh))
+        val out = ArrayList<Cat>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val id = o.optString("category_id"); val name = o.optString("category_name")
+            if (id.isNotBlank() && name.isNotBlank()) out.add(Cat(id, name))
+        }
+        return out.sortedBy { it.name.lowercase() }
+    }
+    // Les titres d'une seule catégorie (à la demande)
+    fun streamsFor(ctx: Context, cfg: Cfg, section: String, cat: Cat, refresh: Boolean): List<Ch> {
+        val action = if (section == "series") "get_series" else "get_vod_streams"
+        val extra = "&category_id=" + enc(cat.id)
+        val arr = JSONArray(api(ctx, cfg, action, extra, refresh))
+        val list = ArrayList<Ch>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (section == "series") {
+                list.add(Ch(o.optString("name"), o.optString("cover"), cat.name, null, o.optString("series_id"), rating = o.optString("rating", "")))
+            } else {
+                val id = o.optString("stream_id"); val cont = o.optString("container_extension", "mp4")
+                list.add(Ch(o.optString("name"), o.optString("stream_icon"), cat.name,
+                    "${cfg.host}/movie/${enc(cfg.user)}/${enc(cfg.pass)}/$id.$cont", streamId = id, rating = o.optString("rating", "")))
+            }
+        }
+        return list
+    }
     fun seriesInfo(cfg: Cfg, seriesId: String, name: String, fallbackRating: String = ""): SeriesData {
         val root = org.json.JSONObject(httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=get_series_info&series_id=$seriesId"))
         val info = root.optJSONObject("info") ?: org.json.JSONObject()
@@ -1066,6 +1096,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     // Stalker VOD/séries : catégories connues (idx source -> liste (catId,titre)) + catégories déjà chargées
     var stalkerCatList by remember { mutableStateOf<Map<Int, List<Pair<String, String>>>>(emptyMap()) }
     var loadedStalkerCats by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var xtreamCats by remember { mutableStateOf<Map<Int, List<Cat>>>(emptyMap()) }
+    var loadedXtream by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
@@ -1097,11 +1129,12 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
         stalkerCatList = emptyMap(); loadedStalkerCats = emptySet()
+        xtreamCats = emptyMap(); loadedXtream = emptySet()
         if (forceRefresh && sources.any { it.kind == "stalker" }) Stalker.clearCache(ctx)
         val dataSec = if (sec == "home") "vod" else sec   // Accueil s'appuie sur les films
-        val hasStalkerVodSeries = (dataSec == "vod" || dataSec == "series") && sources.any { it.kind == "stalker" }
+        val lazySection = dataSec == "vod" || dataSec == "series"   // films/séries chargés par catégorie
         val cached = memCache[sec]
-        if (cached != null && !forceRefresh && !hasStalkerVodSeries) { items = cached; loading = false; return }
+        if (cached != null && !forceRefresh && !lazySection) { items = cached; loading = false; return }
         loadGen++
         val gen = loadGen
         loading = true
@@ -1134,16 +1167,25 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
                             loadedStalkerCats = loadedStalkerCats + "$idx|$cid"
                         }
+                    } else if (src.kind != "stalker" && lazySection) {
+                        // Xtream hybride : catégories tout de suite, puis préchargement des 3 premières
+                        val cats = withContext(Dispatchers.IO) { try { Api.categoryList(ctx, src, dataSec, forceRefresh) } catch (_: Exception) { emptyList() } }
+                        if (gen != loadGen) return@launch
+                        xtreamCats = xtreamCats + (idx to cats)
+                        res[idx] = emptyList(); items = rebuild(); clearLoad()
+                        val acc = ArrayList<Ch>()
+                        for (cat in cats.take(3)) {
+                            if (gen != loadGen) return@launch
+                            val catList = withContext(Dispatchers.IO) { try { Api.streamsFor(ctx, src, dataSec, cat, forceRefresh) } catch (_: Exception) { emptyList() } }
+                            acc.addAll(catList)
+                            if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
+                            loadedXtream = loadedXtream + "$idx|${cat.id}"
+                        }
                     } else {
-                        val onProg: (List<Ch>) -> Unit = { raw -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(raw); items = rebuild(); clearLoad() } } }
                         val finalList = withContext(Dispatchers.IO) {
                             try {
-                                when {
-                                    src.kind == "stalker" -> Stalker.loadLive(ctx, src).second
-                                    dataSec == "vod" -> Api.loadVod(ctx, src, forceRefresh).second
-                                    dataSec == "series" -> Api.loadSeries(ctx, src, forceRefresh).second
-                                    else -> Api.loadLive(ctx, src, forceRefresh).second
-                                }
+                                if (src.kind == "stalker") Stalker.loadLive(ctx, src).second
+                                else Api.loadLive(ctx, src, forceRefresh).second
                             } catch (_: Exception) { emptyList() }
                         }
                         if (gen == loadGen) { res[idx] = tag(finalList); items = rebuild(); clearLoad() }
@@ -1151,7 +1193,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 }
             }
             jobs.forEach { it.join() }
-            if (gen == loadGen) { loading = false; memCache[sec] = rebuild() }
+            if (gen == loadGen) { loading = false; if (!lazySection) memCache[sec] = rebuild() }
         }
     }
     // Chargement à la demande d'une catégorie Stalker (quand on la sélectionne)
@@ -1176,6 +1218,26 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         if (section == "vod") Stalker.loadVodCategory(ctx, src, pair.first, title, prog)
                         else Stalker.loadSeriesCategory(ctx, src, pair.first, title, prog)
                     }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+    // Chargement à la demande d'une catégorie Xtream (quand on la sélectionne)
+    fun loadXtreamCat(title: String) {
+        xtreamCats.forEach { (idx, cats) ->
+            val cat = cats.firstOrNull { it.name == title } ?: return@forEach
+            val key = "$idx|${cat.id}"
+            if (key in loadedXtream) return@forEach
+            loadedXtream = loadedXtream + key
+            val src = sources.getOrNull(idx) ?: return@forEach
+            if (src.kind == "stalker") return@forEach
+            val sname = src.name.ifEmpty { "Source ${idx + 1}" }
+            scope.launch {
+                try {
+                    val raw = withContext(Dispatchers.IO) { Api.streamsFor(ctx, src, section, cat, false) }
+                    val have = items.mapNotNull { it.url ?: it.seriesId }.toHashSet()
+                    val add = raw.filter { (it.url ?: it.seriesId) !in have }.map { it.copy(srcIdx = idx, sourceName = sname) }
+                    if (add.isNotEmpty()) items = items + add
                 } catch (_: Exception) {}
             }
         }
@@ -1208,7 +1270,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var pendingCat by remember { mutableStateOf("") }
     LaunchedEffect(section) { loadSection(section); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
     LaunchedEffect(selCat, section) {
-        if (selCat.isNotEmpty() && (section == "vod" || section == "series")) loadStalkerCat(selCat)
+        if (selCat.isNotEmpty() && (section == "vod" || section == "series")) { loadStalkerCat(selCat); loadXtreamCat(selCat) }
     }
     LaunchedEffect(items, section) {
         if (section == "live" && items.isNotEmpty()) {
@@ -1325,7 +1387,10 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         val stalkerTitles = remember(stalkerCatList, srcFilter) {
             stalkerCatList.filterKeys { srcFilter < 0 || it == srcFilter }.values.flatten().map { it.second }
         }
-        val allCats = remember(srcItems, stalkerTitles) { (srcItems.map { it.group } + stalkerTitles).distinct().filter { it.isNotEmpty() } }
+        val xtreamTitles = remember(xtreamCats, srcFilter) {
+            xtreamCats.filterKeys { srcFilter < 0 || it == srcFilter }.values.flatten().map { it.name }
+        }
+        val allCats = remember(srcItems, stalkerTitles, xtreamTitles) { (srcItems.map { it.group } + stalkerTitles + xtreamTitles).distinct().filter { it.isNotEmpty() } }
         val orderedAll = remember(allCats, catOrder, favCats) {
             if (catOrder.isNotEmpty()) {
                 val idx = catOrder.withIndex().associate { (i, c) -> c to i }

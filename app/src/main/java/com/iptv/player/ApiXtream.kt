@@ -12,7 +12,7 @@ import java.security.MessageDigest
 
 /* ---------------- API Xtream ---------------- */
 object Api {
-    private const val MAX_AGE_MS = 12 * 60 * 60 * 1000L // 12 h de cache disque
+    private const val MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000L // 7 jours de cache disque (rafraîchir via ↻)
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private fun httpGet(u: String): String {
         val c = URL(u).openConnection() as HttpURLConnection

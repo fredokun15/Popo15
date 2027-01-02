@@ -74,7 +74,7 @@ object Stalker {
         val t = handshake(cfg); cache[k] = t; return t
     }
     // Requête de catalogue avec cache disque (pas d'appel réseau si le cache est frais)
-    private const val CAT_TTL = 24 * 60 * 60 * 1000L // 24 h
+    private const val CAT_TTL = 7 * 24 * 60 * 60 * 1000L // 7 jours (rafraîchir via ↻)
     private fun cachedReq(ctx: Context, cfg: Cfg, query: String, ttl: Long = CAT_TTL): String {
         val f = File(ctx.cacheDir, "stk_" + (cfg.host + "|" + cfg.mac + "|" + query).hashCode() + ".json")
         if (f.exists() && System.currentTimeMillis() - f.lastModified() < ttl) {

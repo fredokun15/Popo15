@@ -313,6 +313,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     // Stalker VOD/séries : catégories connues (idx source -> liste (catId,titre)) + catégories déjà chargées
     var stalkerCatList by remember { mutableStateOf<Map<Int, List<Pair<String, String>>>>(emptyMap()) }
     var loadedStalkerCats by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var xtreamCats by remember { mutableStateOf<Map<Int, List<Cat>>>(emptyMap()) }
     var loadedXtream by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCatSettings by remember { mutableStateOf(false) }
@@ -346,18 +347,18 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
         stalkerCatList = emptyMap(); loadedStalkerCats = emptySet()
-        xtreamCats = emptyMap(); loadedXtream = emptySet()
+        xtreamCats = emptyMap(); loadedXtream = emptySet(); loadError = null
         if (forceRefresh && sources.any { it.kind == "stalker" }) Stalker.clearCache(ctx)
-        val dataSec = if (sec == "home") "vod" else sec   // Accueil s'appuie sur les films
-        val lazySection = dataSec == "vod" || dataSec == "series"   // films/séries chargés par catégorie
-        val cached = memCache[sec]
-        if (cached != null && !forceRefresh && !lazySection) { items = cached; loading = false; return }
+        val dataSec = if (sec == "home") "vod" else sec   // Accueil s'appuie sur les films (cache partagé)
+        val cached = memCache[dataSec]
+        if (cached != null && !forceRefresh) { items = cached; loading = false; return }
         loadGen++
         val gen = loadGen
         loading = true
         items = emptyList()
         scope.launch {
             val res = arrayOfNulls<List<Ch>>(sources.size)
+            val errors = ArrayList<String>()
             var shown = false
             fun rebuild(): List<Ch> { val acc = ArrayList<Ch>(); res.forEach { it?.let { l -> acc.addAll(l) } }; return acc }
             fun clearLoad() { if (!shown) { loading = false; shown = true } }
@@ -365,52 +366,54 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 launch {
                     val sname = src.name.ifEmpty { "Source ${idx + 1}" }
                     fun tag(l: List<Ch>) = l.map { it.copy(srcIdx = idx, sourceName = sname) }
-                    if (src.kind == "stalker" && (dataSec == "vod" || dataSec == "series")) {
-                        // Hybride : catégories tout de suite, puis préchargement des 3 premières
-                        val cats = withContext(Dispatchers.IO) { try { Stalker.categories(ctx, src, dataSec) } catch (_: Exception) { emptyList() } }
-                        if (gen != loadGen) return@launch
-                        stalkerCatList = stalkerCatList + (idx to cats)
-                        res[idx] = emptyList(); items = rebuild(); clearLoad()
-                        val acc = ArrayList<Ch>()
-                        for ((cid, ctitle) in cats.take(3)) {
+                    if (dataSec == "vod" || dataSec == "series") {
+                        if (src.kind == "stalker") {
+                            // Toutes les catégories (servies depuis le cache disque après le 1er ajout)
+                            val cats = withContext(Dispatchers.IO) { try { Stalker.categories(ctx, src, dataSec) } catch (e: Exception) { errors.add(e.message ?: "Portail Stalker indisponible."); emptyList() } }
                             if (gen != loadGen) return@launch
-                            val catList = withContext(Dispatchers.IO) {
-                                try {
-                                    val prog: (List<Ch>) -> Unit = { partial -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(acc + partial); items = rebuild(); clearLoad() } } }
-                                    if (dataSec == "vod") Stalker.loadVodCategory(ctx, src, cid, ctitle, prog) else Stalker.loadSeriesCategory(ctx, src, cid, ctitle, prog)
-                                } catch (_: Exception) { emptyList() }
+                            stalkerCatList = stalkerCatList + (idx to cats)   // catégories visibles tout de suite
+                            res[idx] = emptyList(); items = rebuild(); clearLoad()
+                            val acc = ArrayList<Ch>()
+                            for ((cid, ctitle) in cats) {
+                                if (gen != loadGen) return@launch
+                                val catList = withContext(Dispatchers.IO) {
+                                    try {
+                                        val prog: (List<Ch>) -> Unit = { partial -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(acc + partial); items = rebuild(); clearLoad() } } }
+                                        if (dataSec == "vod") Stalker.loadVodCategory(ctx, src, cid, ctitle, prog) else Stalker.loadSeriesCategory(ctx, src, cid, ctitle, prog)
+                                    } catch (_: Exception) { emptyList() }
+                                }
+                                acc.addAll(catList)
+                                if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
+                                loadedStalkerCats = loadedStalkerCats + "$idx|$cid"
                             }
-                            acc.addAll(catList)
-                            if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
-                            loadedStalkerCats = loadedStalkerCats + "$idx|$cid"
-                        }
-                    } else if (src.kind != "stalker" && lazySection) {
-                        // Xtream hybride : catégories tout de suite, puis préchargement des 3 premières
-                        val cats = withContext(Dispatchers.IO) { try { Api.categoryList(ctx, src, dataSec, forceRefresh) } catch (_: Exception) { emptyList() } }
-                        if (gen != loadGen) return@launch
-                        xtreamCats = xtreamCats + (idx to cats)
-                        res[idx] = emptyList(); items = rebuild(); clearLoad()
-                        val acc = ArrayList<Ch>()
-                        for (cat in cats.take(3)) {
-                            if (gen != loadGen) return@launch
-                            val catList = withContext(Dispatchers.IO) { try { Api.streamsFor(ctx, src, dataSec, cat, forceRefresh) } catch (_: Exception) { emptyList() } }
-                            acc.addAll(catList)
-                            if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
-                            loadedXtream = loadedXtream + "$idx|${cat.id}"
+                        } else {
+                            // Xtream : catalogue complet (cache disque 7 j), pour que la recherche couvre tout
+                            val full = withContext(Dispatchers.IO) {
+                                try {
+                                    if (dataSec == "vod") Api.loadVod(ctx, src, forceRefresh).second
+                                    else Api.loadSeries(ctx, src, forceRefresh).second
+                                } catch (e: Exception) { errors.add((e as? ApiException)?.message ?: e.message ?: "Chargement impossible."); emptyList() }
+                            }
+                            if (gen == loadGen) { res[idx] = tag(full); items = rebuild(); clearLoad() }
                         }
                     } else {
                         val finalList = withContext(Dispatchers.IO) {
                             try {
                                 if (src.kind == "stalker") Stalker.loadLive(ctx, src).second
                                 else Api.loadLive(ctx, src, forceRefresh).second
-                            } catch (_: Exception) { emptyList() }
+                            } catch (e: Exception) { errors.add((e as? ApiException)?.message ?: e.message ?: "Chargement impossible."); emptyList() }
                         }
                         if (gen == loadGen) { res[idx] = tag(finalList); items = rebuild(); clearLoad() }
                     }
                 }
             }
             jobs.forEach { it.join() }
-            if (gen == loadGen) { loading = false; if (!lazySection) memCache[sec] = rebuild() }
+            if (gen == loadGen) {
+                loading = false
+                val built = rebuild()
+                if (built.isEmpty() && errors.isNotEmpty()) loadError = errors.distinct().joinToString(" · ")
+                memCache[dataSec] = built
+            }
         }
     }
     // Chargement à la demande d'une catégorie Stalker (quand on la sélectionne)
@@ -557,6 +560,15 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
 
+        if (loadError != null && items.isEmpty() && (section == "live" || section == "vod" || section == "series")) {
+            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(loadError!!, color = Color(0xFFFF8A80), fontSize = 14.sp)
+                Spacer(Modifier.height(14.dp))
+                PillButton("Réessayer", filled = true) { loadSection(section, forceRefresh = true) }
+            }
+            return@Column
+        }
+
         if (section == "foot") { FootballContent(items) { openPlayer(it) }; return@Column }
 
         if (section == "home") {
@@ -581,6 +593,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             val byCat = remember(items, hiddenCats, favCats) {
                 val m = items.filter { it.group.isNotEmpty() && it.group !in hiddenCats }.groupBy { it.group }
                 m.keys.sortedWith(compareByDescending<String> { it in favCats }.thenBy { it.lowercase() })
+                    .take(12)   // Accueil : aperçu ; tout le catalogue reste dans Films/Séries
                     .map { it to m[it]!!.groupBy { c -> normKey(c.name) }.values.toList() }
             }
             LazyColumn(Modifier.fillMaxSize()) {

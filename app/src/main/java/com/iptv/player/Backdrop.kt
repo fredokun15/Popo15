@@ -13,6 +13,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -77,10 +81,13 @@ fun FilmBackdrop(art: String, poster: String, dim: Float = 0f) {
                         isArt -> Modifier.fillMaxSize()
                         else -> Modifier.align(Alignment.TopEnd).fillMaxHeight().fillMaxWidth(0.46f)
                     }
-                    Box(m) {
+                    // Bord gauche de l'affiche fondu dans le décor, sans couture
+                    val fade = if (wide && !isArt) Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+                        drawContent(); drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.6f to Color.Black), blendMode = BlendMode.DstIn)
+                    } else Modifier
+                    Box(m.then(fade)) {
                         AsyncImage(model = req, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
-                        if (wide && !isArt) Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0xFF12091F), 0.55f to Color.Transparent)))
-                        if (!wide) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.25f to Color.Transparent, 1f to Neo.Bg)))
+                        if (!wide) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.2f to Color.Transparent, 0.6f to Color(0xB807080F), 1f to Neo.Bg)))
                     }
                 }
             }

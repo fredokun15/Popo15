@@ -51,7 +51,7 @@ fun WideRail(title: String, list: List<WideItem>, onTitle: (() -> Unit)? = null)
             val shape = cutShape(16.dp)
             Box(
                 Modifier.width(212.dp).aspectRatio(16f / 9f).onFocusChanged { if (it.isFocused) w.onFocus() }
-                    .tvFocus(shape, grow = true).clip(shape).background(Neo.Card).clickable { w.onClick() }
+                    .tvFocus(shape, grow = true).clip(shape).background(Neo.Card).border(1.dp, Color(0x2EFFFFFF), shape).clickable { w.onClick() }
             ) {
                 if (w.image.isNotEmpty()) AsyncImage(model = w.image, contentDescription = null,
                     contentScale = if (w.crop) ContentScale.Crop else ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -217,12 +217,12 @@ fun PosterView(p: Poster, modifier: Modifier, onFocus: () -> Unit = {}, onClick:
     val shape = cutShape(16.dp)
     Box(
         modifier.aspectRatio(2f / 3f).onFocusChanged { if (it.isFocused) onFocus() }
-            .tvFocus(shape, grow = true).clip(shape).background(Neo.Card).clickable { onClick() },
+            .tvFocus(shape, grow = true).clip(shape).background(Neo.Card).border(1.dp, Color(0x2EFFFFFF), shape).clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
         if (p.image.isNotEmpty()) AsyncImage(model = p.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         else NeoIcon(Ic.Film, 26.dp, Neo.Line)
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xF007080F))))
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xC807080F))))
         if (p.dimmed) Box(Modifier.matchParentSize().background(Color(0x9907080F)))
         if (p.count > 1) Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { QualityBadge(p.count) }
         RatingRing(p.rating, Modifier.align(Alignment.TopStart).padding(6.dp))

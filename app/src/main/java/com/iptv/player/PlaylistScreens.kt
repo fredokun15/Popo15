@@ -117,6 +117,7 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
     } }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onRename: (Int, String) -> Unit, onToggle: (Int) -> Unit, onReload: (Int) -> Unit, onEdit: (Int, Cfg) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
@@ -145,7 +146,7 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
                         if (!s.enabled) { Spacer(Modifier.width(10.dp)); Text("Désactivée", color = Color(0xFFFF8A80), fontSize = 12.sp) }
                     }
                     Text(s.host, color = Neo.Dim, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 22.dp, top = 2.dp))
-                    Row(Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         NeoButton("Éditer") { editIdx = idx }
                         NeoButton("Renommer") { renameIdx = idx; renameText = s.name }
                         NeoButton("Recharger", icon = Ic.Refresh) { onReload(idx) }

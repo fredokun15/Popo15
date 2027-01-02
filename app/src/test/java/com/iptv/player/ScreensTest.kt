@@ -67,8 +67,8 @@ class ScreensTest {
     }
 
     @OptIn(ExperimentalRoborazziApi::class)
-    private fun shot(name: String) {
-        rule.mainClock.advanceTimeBy(1500); rule.waitForIdle()
+    private fun shot(name: String, wait: Long = 1500) {
+        rule.mainClock.advanceTimeBy(wait); if (wait > 1000) rule.waitForIdle()
         val f = File("build/shots/$name.png"); f.parentFile?.mkdirs()
         rule.onAllNodes(isRoot())[0].captureRoboImage(f)
         // L'image passe par le journal de compilation : seul moyen de la relire sans téléphone
@@ -79,10 +79,10 @@ class ScreensTest {
         java.util.Base64.getEncoder().encodeToString(out.toByteArray()).chunked(3000).forEachIndexed { i, x -> println("SHOT|$name|$i|$x") }
     }
     private fun waitText(t: String) = rule.waitUntil(20_000) { rule.onAllNodesWithText(t, substring = true).fetchSemanticsNodes().isNotEmpty() }
-    private fun open() { rule.setContent { NeoTheme { MainScreen(listOf(cfg), 0) {} } }; waitText("Pour vous") }
+    private fun open() { rule.setContent { NeoTheme { MainScreen(listOf(cfg), 0) {} } }; waitText("Ligne 9") }
 
     private fun tour(prefix: String) {
-        open(); waitText("Tendance"); waitText("Ligne 9")
+        open(); waitText("Tendance"); waitText("Pour vous")
         rule.onAllNodesWithText("Chaîne 1").assertCountEquals(0)          // pas de Live dans l'Accueil
         rule.onAllNodesWithText("Prochains épisodes").assertCountEquals(0)
         shot("$prefix-accueil")
@@ -96,6 +96,14 @@ class ScreensTest {
     @Test @Config(sdk = [34], qualifiers = "w960dp-h540dp-land-hdpi") fun television() = tour("tv")
 
     @Test @Config(sdk = [34], qualifiers = "w844dp-h390dp-land-hdpi") fun telephoneCouche() { open(); shot("couche-accueil") }
+
+    @Test @Config(sdk = [34], qualifiers = "w844dp-h390dp-land-hdpi") fun lecteur() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent { NeoTheme { PlayerScreen(Ch("Désert rouge", "http://img/p1", "Action", "http://127.0.0.1:1/movie/u/p/11.mp4"), true, cfg, plot = "Une géologue traverse seule trois cents kilomètres de dunes.", onBack = {}) } }
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithContentDescription("Retour").assertExists()
+        shot("lecteur", 200)
+    }
 
     @Test fun serie() {
         val eps = (1..4).map { Ch("E$it · Épisode $it", "http://img/fond$it", "Saison 1", "http://127.0.0.1:1/series/u/p/$it.mp4") }

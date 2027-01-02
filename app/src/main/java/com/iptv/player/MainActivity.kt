@@ -363,13 +363,16 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
+        showSearch = false; searchByActor = false; actorTitles = emptySet()   // la recherche ne traîne pas d'une page à l'autre
         stalkerCatList = emptyMap(); xtreamCats = emptyMap(); loadError = null
         if (forceRefresh && sources.any { it.kind == "stalker" }) Stalker.clearCache(ctx)
+        // On invalide TOUT chargement en cours, même si on retombe sur une page en cache :
+        // sinon l'ancien chargement continue et écrase le contenu affiché (catégories mélangées).
+        loadGen++
+        val gen = loadGen
         val dataSec = if (sec == "home") "vod" else sec   // Accueil s'appuie sur les films (cache partagé)
         val cached = memCache[dataSec]
         if (cached != null && !forceRefresh) { items = cached; loading = false; catalogLoading = false; return }
-        loadGen++
-        val gen = loadGen
         loading = true
         catalogLoading = true
         items = emptyList()
@@ -662,6 +665,10 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
         if (section == "foot") { FootballContent(items) { openPlayer(it) }; return@Column }
 
+        // Index des titres du catalogue (calculé une seule fois) : recherche instantanée pour la rangée Tendances
+        val movieKeys = remember(items) { items.asSequence().filter { it.url != null }.map { normKey(it.name) }.toHashSet() }
+        val tvKeys = remember(items) { items.asSequence().filter { it.seriesId != null }.map { normKey(it.name) }.toHashSet() }
+
         if (section == "home") {
             val homeRecents = remember(recentsVer, items) {
                 (loadRecents(ctx, "vod") + loadRecents(ctx, "series") + loadRecents(ctx, "live")).distinctBy { it.first }
@@ -706,7 +713,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 }
                 if (recentGroups.isNotEmpty()) item { Rail("Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
                 if (homeReco.isNotEmpty()) item { Rail("Pour vous", homeReco, null) { g -> onItem(g[0], homeReco.map { it[0] }, g) } }
-                if (trendMovies.isNotEmpty()) item { TrendRail("🔥 Tendances", trendMovies, { trendMatch(it, false) != null }) { openTrend(it, false) } }
+                if (trendMovies.isNotEmpty()) item { TrendRail("🔥 Tendances", trendMovies, { normKey(it.title) in movieKeys }) { openTrend(it, false) } }
                 items(byCat) { (cat, reps) ->
                     Rail(catLabel(cat), reps.take(20), onTitle = { pendingCat = cat; section = "vod" }) { g -> onItem(g[0], reps.map { it[0] }, g) }
                 }
@@ -851,10 +858,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         LazyColumn(Modifier.fillMaxSize()) {
                             item { Rail("▶ Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
                             item { Rail("✨ Pour vous", recoGroups, null) { g -> onItem(g[0], recoGroups.map { it[0] }, g) } }
-                            val trendList = if (section == "series") trendTv else trendMovies
+                            val tv = section == "series"
+                            val trendList = if (tv) trendTv else trendMovies
+                            val keySet = if (tv) tvKeys else movieKeys
                             if (trendList.isNotEmpty()) item {
-                                val tv = section == "series"
-                                TrendRail("🔥 Tendances", trendList, { trendMatch(it, tv) != null }) { openTrend(it, tv) }
+                                TrendRail("🔥 Tendances", trendList, { normKey(it.title) in keySet }) { openTrend(it, tv) }
                             }
                             items(catReps) { (cat, creps) ->
                                 Rail(catLabel(cat), creps.take(20), onTitle = { selCat = cat }) { g -> onItem(g[0], creps.map { it[0] }, g) }

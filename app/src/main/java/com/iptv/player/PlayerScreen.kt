@@ -576,7 +576,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFE53964)))
                         Spacer(Modifier.width(6.dp))
-                        Text("EN DIRECT", color = Color.White, fontSize = 12.sp)
+                        Text(if (resumable) "Chargement…" else "En direct", color = Color.White, fontSize = 13.sp)
                     }
                 }
                 // Barre d'outils : icône + libellé

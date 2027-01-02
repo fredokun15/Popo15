@@ -72,7 +72,7 @@ fun FilmBackdrop(art: String, poster: String, dim: Float = 0f) {
             val wide = maxWidth > maxHeight
             val h = maxHeight
             Crossfade(art.ifEmpty { poster }, animationSpec = tween(450), label = "fond") { img ->
-                if (img.isNotEmpty()) Box(Modifier.fillMaxSize()) {
+                if (img.isNotEmpty()) Box(Modifier.fillMaxSize().background(Color(0xD907080F))) {   // la ville s'efface derrière l'image
                     val isArt = img == art
                     val req = ImageRequest.Builder(LocalContext.current).data(img).bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888).build()
                     // Paysage : plein écran. Affiche verticale sur écran large : à droite, sans l'étirer.

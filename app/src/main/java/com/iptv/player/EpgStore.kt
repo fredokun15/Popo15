@@ -82,7 +82,12 @@ object EpgStore {
         val hi = now + 30L * 3600 * 1000
         try {
             val p = android.util.Xml.newPullParser()
-            f.inputStream().use { ins ->
+            f.inputStream().use { raw0 ->
+                val bis = java.io.BufferedInputStream(raw0)
+                bis.mark(2)
+                val b0 = bis.read(); val b1 = bis.read(); bis.reset()
+                // Guide parfois servi compressé (gzip) : on décompresse à la volée
+                val ins: java.io.InputStream = if (b0 == 0x1f && b1 == 0x8b) java.util.zip.GZIPInputStream(bis) else bis
                 p.setInput(ins, null)
                 var ch: String? = null
                 var st = 0L; var sp = 0L

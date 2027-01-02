@@ -78,6 +78,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -390,29 +392,26 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             if (gen != loadGen) return@launch
                             stalkerCatList = stalkerCatList + (idx to cats)   // catégories visibles dans le menu tout de suite
                             res[idx] = emptyList(); items = rebuild(); clearLoad()
-                            for ((cid, ctitle) in cats) {
+                            for (batch in cats.filter { it.second !in hidden }.chunked(4)) {   // catégories chargées en parallèle, par lots
                                 if (gen != loadGen) return@launch
-                                if (ctitle in hidden) continue   // catégorie masquée : non chargée
-                                val catList = withContext(Dispatchers.IO) {
-                                    try {
-                                        val prog: (List<Ch>) -> Unit = { partial -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(acc + partial); items = rebuild(); clearLoad() } } }
-                                        if (dataSec == "vod") Stalker.loadVodCategory(ctx, src, cid, ctitle, prog) else Stalker.loadSeriesCategory(ctx, src, cid, ctitle, prog)
-                                    } catch (_: Exception) { emptyList() }
-                                }
-                                acc.addAll(catList)
-                                if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
+                                val lists = batch.map { (cid, ctitle) ->
+                                    async(Dispatchers.IO) { try { if (dataSec == "vod") Stalker.loadVodCategory(ctx, src, cid, ctitle) else Stalker.loadSeriesCategory(ctx, src, cid, ctitle) } catch (_: Exception) { emptyList() } }
+                                }.awaitAll()
+                                lists.forEach { acc.addAll(it) }
+                                if (gen == loadGen) { res[idx] = tag(acc); val merged = rebuild(); items = merged; memCache[dataSec] = merged; clearLoad() }
                             }
                         } else {
                             val cats = withContext(Dispatchers.IO) { try { Api.categoryList(ctx, src, dataSec, forceRefresh) } catch (e: Exception) { errors.add((e as? ApiException)?.message ?: e.message ?: "Chargement impossible."); emptyList() } }
                             if (gen != loadGen) return@launch
                             xtreamCats = xtreamCats + (idx to cats)   // catégories visibles dans le menu tout de suite
                             res[idx] = emptyList(); items = rebuild(); clearLoad()
-                            for (cat in cats) {
+                            for (batch in cats.filter { it.name !in hidden }.chunked(6)) {   // catégories chargées en parallèle, par lots
                                 if (gen != loadGen) return@launch
-                                if (cat.name in hidden) continue   // catégorie masquée : non chargée
-                                val catList = withContext(Dispatchers.IO) { try { Api.streamsFor(ctx, src, dataSec, cat, forceRefresh) } catch (_: Exception) { emptyList() } }
-                                acc.addAll(catList)
-                                if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
+                                val lists = batch.map { cat ->
+                                    async(Dispatchers.IO) { try { Api.streamsFor(ctx, src, dataSec, cat, forceRefresh) } catch (_: Exception) { emptyList() } }
+                                }.awaitAll()
+                                lists.forEach { acc.addAll(it) }
+                                if (gen == loadGen) { res[idx] = tag(acc); val merged = rebuild(); items = merged; memCache[dataSec] = merged; clearLoad() }
                             }
                         }
                     } else {
@@ -671,15 +670,25 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             val recentGroups = remember(homeRecents, byUrl) {
                 homeRecents.map { (u, n) -> byUrl[u]?.let { listOf(it) } ?: listOf(Ch(n, "", "", u)) }
             }
-            val homeReco = remember(items, homeRecents, favCh) {
+            val homeReco = remember(items, homeRecents, favCh, likedKeys, dislikedKeys) {
                 if (items.isEmpty()) emptyList()
                 else {
                     val recU = homeRecents.map { it.first }.toSet()
                     val score = HashMap<String, Int>()
-                    items.forEach { ch -> val u = ch.url; if (ch.group.isNotEmpty() && u != null) { if (u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3; if (u in recU) score[ch.group] = (score[ch.group] ?: 0) + 1 } }
-                    if (score.isEmpty()) emptyList()
-                    else items.asSequence().filter { it.group in score && (it.url == null || (it.url !in recU && it.url !in favCh)) }
-                        .groupBy { normKey(it.name) }.values.sortedByDescending { score[it[0].group] ?: 0 }.take(18).toList()
+                    items.forEach { ch ->
+                        val u = ch.url
+                        if (ch.group.isNotEmpty()) {
+                            val k = tasteKey(ch)
+                            if (k in likedKeys) score[ch.group] = (score[ch.group] ?: 0) + 4
+                            if (k in dislikedKeys) score[ch.group] = (score[ch.group] ?: 0) - 2
+                            if (u != null && u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
+                            if (u != null && u in recU) score[ch.group] = (score[ch.group] ?: 0) + 1
+                        }
+                    }
+                    val pos = score.filterValues { it > 0 }
+                    if (pos.isEmpty()) emptyList()
+                    else items.asSequence().filter { it.group in pos && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys && (it.url == null || (it.url !in recU && it.url !in favCh)) }
+                        .groupBy { normKey(it.name) }.values.sortedByDescending { pos[it[0].group] ?: 0 }.take(18).toList()
                 }
             }
             val byCat = remember(items, hiddenCats, favCats) {

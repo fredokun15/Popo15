@@ -137,6 +137,8 @@ fun loadTmdbKey(c: Context): String = c.iptvPrefs().getString("tmdb_key", "") ?:
 fun saveSubScale(c: Context, s: Float) { c.iptvPrefs().edit().putFloat("sub_scale", s).apply() }
 fun loadSubScale(c: Context): Float = c.iptvPrefs().getFloat("sub_scale", 1f)
 
+// Clé stable par contenu : favoris et reprises survivent à un changement d'identifiants/URL
+fun favKey(ch: Ch): String = ch.streamId?.takeIf { it.isNotBlank() } ?: ch.seriesId?.takeIf { it.isNotBlank() } ?: normKey(ch.name)
 // Goûts pour la découverte : films aimés / pas pour moi (clé stable par contenu)
 fun tasteKey(ch: Ch): String = ch.streamId?.takeIf { it.isNotBlank() } ?: normKey(ch.name)
 fun loadTastes(c: Context): Pair<Set<String>, Set<String>> {

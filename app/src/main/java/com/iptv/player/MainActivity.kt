@@ -634,7 +634,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             playing!!, resumable = (section == "vod" || section == "series"), cfg = srcOf(playing!!),
             playlist = playQueue, qualities = qualityList, liveCats = liveCatsForPlayer, favUrls = favCh, plot = playingPlot,
             urlFor = { c -> urlFor(c) },
-            onFav = { c -> if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) } }
+            onFav = { c -> if (c.url != null) { val k = favKey(c); favCh = if (k in favCh) favCh - k else favCh + k; saveFavCh(ctx, favCh) } }
         ) { playing = null }
         return
     }
@@ -759,13 +759,13 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                             val k = tasteKey(ch)
                             if (k in likedKeys) score[ch.group] = (score[ch.group] ?: 0) + 4
                             if (k in dislikedKeys) score[ch.group] = (score[ch.group] ?: 0) - 2
-                            if (u != null && u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
+                            if (favKey(ch) in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
                             if (u != null && u in recU) score[ch.group] = (score[ch.group] ?: 0) + 1
                         }
                     }
                     val pos = score.filterValues { it > 0 }
                     if (pos.isEmpty()) emptyList()
-                    else items.asSequence().filter { it.group in pos && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys && (it.url == null || (it.url !in recU && it.url !in favCh)) }
+                    else items.asSequence().filter { it.group in pos && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys && (favKey(it) !in favCh && (it.url == null || it.url !in recU)) }
                         .groupBy { normKey(it.name) }.values.sortedByDescending { pos[it[0].group] ?: 0 }.take(18).toList()
                 }
             }
@@ -819,7 +819,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             if (i >= 0 && j in cur.indices) { cur[i] = cur[j]; cur[j] = cat; catOrder = cur; saveCatOrder(ctx, section, cur) }
         }
         val onFavCh: (Ch) -> Unit = { c ->
-            if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) }
+            if (c.url != null) { val k = favKey(c); favCh = if (k in favCh) favCh - k else favCh + k; saveFavCh(ctx, favCh) }
         }
         // Recommandations (VOD) : goûts notés + favoris + historique, 100% sur l'appareil
         val recoGroups = remember(items, recents, favCh, section, likedKeys, dislikedKeys) {
@@ -833,7 +833,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                         val k = tasteKey(ch)
                         if (k in likedKeys) score[ch.group] = (score[ch.group] ?: 0) + 4
                         if (k in dislikedKeys) score[ch.group] = (score[ch.group] ?: 0) - 2
-                        if (u != null && u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
+                        if (favKey(ch) in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
                         if (u != null && u in recUrls) score[ch.group] = (score[ch.group] ?: 0) + 1
                     }
                 }
@@ -842,7 +842,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                 else items.asSequence()
                     .filter {
                         it.group in liked && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys &&
-                            (it.url == null || (it.url !in recUrls && it.url !in favCh))
+                            (favKey(it) !in favCh && (it.url == null || it.url !in recUrls))
                     }
                     .groupBy { normKey(it.name) }.values
                     .sortedByDescending { liked[it[0].group] ?: 0 }.take(18).toList()
@@ -907,7 +907,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                 srcItems.filter {
                     it.group !in hiddenCats &&
                         (selCat.isEmpty() || it.group == selCat) &&
-                        (!showFavOnly || (it.url != null && it.url in favCh)) &&
+                        (!showFavOnly || favKey(it) in favCh) &&
                         (if (searchByActor) (actorTitles.isNotEmpty() && normKey(it.name) in actorTitles)
                          else it.name.contains(search, true))
                 }.groupBy { normKey(it.name) }.values.toList()
@@ -1171,8 +1171,8 @@ fun ChannelList(
                 }
                 if (g.size > 1) QualityBadge(g.size)
                 if (ch.url != null) {
-                    Text(if (ch.url in favUrls) "♥" else "♡",
-                        color = if (ch.url in favUrls) Color(0xFFE53964) else Color(0xFF66738A),
+                    Text(if (favKey(ch) in favUrls) "♥" else "♡",
+                        color = if (favKey(ch) in favUrls) Color(0xFFE53964) else Color(0xFF66738A),
                         fontSize = 18.sp, modifier = Modifier.tvFocus(CircleShape).clickable { onFav(ch) }.padding(start = 8.dp, end = 4.dp))
                 }
                 if (ch.seriesId != null) Text("›", color = Color.Gray, fontSize = 18.sp)
@@ -1511,7 +1511,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var durMs by remember { mutableLongStateOf(0L) }
     val focusReq = remember { FocusRequester() }
     val prefs = remember { ctx.iptvPrefs() }
-    fun posKeyFor(u: String?): String? = if (resumable && u != null) "pos_" + u.hashCode() else null
+    fun posKeyFor(c: Ch): String? = if (resumable) "pos_" + favKey(c).hashCode() else null
     var curCh by remember { mutableStateOf(ch) }
     var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var epgDesc by remember { mutableStateOf<String?>(null) }
@@ -1537,7 +1537,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             } else {
                 playError = null
                 player.setMediaItem(MediaItem.fromUri(u)); player.prepare()
-                val s = posKeyFor(target.url)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
+                val s = posKeyFor(target)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
                 if (s > 5000) player.seekTo(s)
                 player.play()
             }
@@ -1545,14 +1545,14 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     }
     LaunchedEffect(Unit) { loadMedia(ch) }
 
-    fun savePosOf(u: String?) {
-        val k = posKeyFor(u) ?: return
+    fun savePosOf(c: Ch) {
+        val k = posKeyFor(c) ?: return
         val d = player.duration
         if (d > 0 && player.currentPosition > d - 20000) prefs.edit().remove(k).apply()
         else prefs.edit().putLong(k, player.currentPosition).apply()
     }
     fun playCh(target: Ch) {
-        savePosOf(curCh.url)
+        savePosOf(curCh)
         curCh = target
         nameFlash = true
         recovery = 0
@@ -1668,7 +1668,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var bright by remember { mutableFloatStateOf(0.5f) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    fun savePos() { savePosOf(curCh.url) }
+    fun savePos() { savePosOf(curCh) }
 
     // Pause en arrière-plan + plein écran paysage + barres masquées ; tout est restauré à la sortie
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1803,7 +1803,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             }
         }
         if (uiVisible) {
-            val favTop = curCh.url != null && curCh.url in favUrls
+            val favTop = favKey(curCh) in favUrls
             // Dégradé haut pour la lisibilité
             Box(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth().height(160.dp)

@@ -1025,7 +1025,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     val ctx = LocalContextSafe()
     val scope = rememberCoroutineScope()
     val memCache = remember { mutableStateMapOf<String, List<Ch>>() }
-    var section by remember { mutableStateOf("live") }
+    var section by remember { mutableStateOf("home") }
     var items by remember { mutableStateOf(listOf<Ch>()) }
     var selCat by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
@@ -1075,7 +1075,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
         stalkerCatList = emptyMap(); loadedStalkerCats = emptySet()
         if (forceRefresh && sources.any { it.kind == "stalker" }) Stalker.clearCache(ctx)
-        val hasStalkerVodSeries = (sec == "vod" || sec == "series") && sources.any { it.kind == "stalker" }
+        val dataSec = if (sec == "home") "vod" else sec   // Accueil s'appuie sur les films
+        val hasStalkerVodSeries = (dataSec == "vod" || dataSec == "series") && sources.any { it.kind == "stalker" }
         val cached = memCache[sec]
         if (cached != null && !forceRefresh && !hasStalkerVodSeries) { items = cached; loading = false; return }
         loadGen++
@@ -1091,9 +1092,9 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 launch {
                     val sname = src.name.ifEmpty { "Source ${idx + 1}" }
                     fun tag(l: List<Ch>) = l.map { it.copy(srcIdx = idx, sourceName = sname) }
-                    if (src.kind == "stalker" && (sec == "vod" || sec == "series")) {
+                    if (src.kind == "stalker" && (dataSec == "vod" || dataSec == "series")) {
                         // Hybride : catégories tout de suite, puis préchargement des 3 premières
-                        val cats = withContext(Dispatchers.IO) { try { Stalker.categories(ctx, src, sec) } catch (_: Exception) { emptyList() } }
+                        val cats = withContext(Dispatchers.IO) { try { Stalker.categories(ctx, src, dataSec) } catch (_: Exception) { emptyList() } }
                         if (gen != loadGen) return@launch
                         stalkerCatList = stalkerCatList + (idx to cats)
                         res[idx] = emptyList(); items = rebuild(); clearLoad()
@@ -1103,7 +1104,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             val catList = withContext(Dispatchers.IO) {
                                 try {
                                     val prog: (List<Ch>) -> Unit = { partial -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(acc + partial); items = rebuild(); clearLoad() } } }
-                                    if (sec == "vod") Stalker.loadVodCategory(ctx, src, cid, ctitle, prog) else Stalker.loadSeriesCategory(ctx, src, cid, ctitle, prog)
+                                    if (dataSec == "vod") Stalker.loadVodCategory(ctx, src, cid, ctitle, prog) else Stalker.loadSeriesCategory(ctx, src, cid, ctitle, prog)
                                 } catch (_: Exception) { emptyList() }
                             }
                             acc.addAll(catList)
@@ -1116,8 +1117,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             try {
                                 when {
                                     src.kind == "stalker" -> Stalker.loadLive(ctx, src).second
-                                    sec == "vod" -> Api.loadVod(ctx, src, forceRefresh).second
-                                    sec == "series" -> Api.loadSeries(ctx, src, forceRefresh).second
+                                    dataSec == "vod" -> Api.loadVod(ctx, src, forceRefresh).second
+                                    dataSec == "series" -> Api.loadSeries(ctx, src, forceRefresh).second
                                     else -> Api.loadLive(ctx, src, forceRefresh).second
                                 }
                             } catch (_: Exception) { emptyList() }
@@ -1181,7 +1182,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             else -> openPlayer(ch, queue, qualities)
         }
     }
-    LaunchedEffect(section) { loadSection(section) }
+    var pendingCat by remember { mutableStateOf("") }
+    LaunchedEffect(section) { loadSection(section); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
     LaunchedEffect(selCat, section) {
         if (selCat.isNotEmpty() && (section == "vod" || section == "series")) loadStalkerCat(selCat)
     }
@@ -1234,17 +1236,18 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     .border(1.dp, Color(0x3322E5FF), RoundedCornerShape(26.dp)).padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                SectionBtn("⌂ Accueil", section == "home") { section = "home" }
                 SectionBtn("Live TV", section == "live") { section = "live" }
                 SectionBtn("Films", section == "vod") { section = "vod" }
                 SectionBtn("Séries", section == "series") { section = "series" }
                 SectionBtn("⚽ Foot", section == "foot") { section = "foot" }
             }
             Spacer(Modifier.width(6.dp))
-            if (section != "foot") NavIcon("🔍") { showSearch = !showSearch; if (!showSearch) search = "" }
+            if (section != "foot" && section != "home") NavIcon("🔍") { showSearch = !showSearch; if (!showSearch) search = "" }
             NavIcon("↻") { loadSection(section, forceRefresh = true) }
             NavIcon("≡") { onManageSources() }
         }
-        if (showSearch && section != "foot") OutlinedTextField(
+        if (showSearch && section != "foot" && section != "home") OutlinedTextField(
             search, { search = it },
             label = { Text(if (selCat.isEmpty()) "Rechercher…" else "Rechercher dans ${catLabel(selCat)}…") },
             singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1253,6 +1256,46 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
 
         if (section == "foot") { FootballContent(items) { openPlayer(it) }; return@Column }
+
+        if (section == "home") {
+            val homeRecents = remember(recentsVer, items) {
+                (loadRecents(ctx, "vod") + loadRecents(ctx, "series") + loadRecents(ctx, "live")).distinctBy { it.first }
+            }
+            val byUrl = remember(items) { items.associateBy { it.url } }
+            val recentGroups = remember(homeRecents, byUrl) {
+                homeRecents.map { (u, n) -> byUrl[u]?.let { listOf(it) } ?: listOf(Ch(n, "", "", u)) }
+            }
+            val homeReco = remember(items, homeRecents, favCh) {
+                if (items.isEmpty()) emptyList()
+                else {
+                    val recU = homeRecents.map { it.first }.toSet()
+                    val score = HashMap<String, Int>()
+                    items.forEach { ch -> val u = ch.url; if (ch.group.isNotEmpty() && u != null) { if (u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3; if (u in recU) score[ch.group] = (score[ch.group] ?: 0) + 1 } }
+                    if (score.isEmpty()) emptyList()
+                    else items.asSequence().filter { it.group in score && (it.url == null || (it.url !in recU && it.url !in favCh)) }
+                        .groupBy { normKey(it.name) }.values.sortedByDescending { score[it[0].group] ?: 0 }.take(18).toList()
+                }
+            }
+            val byCat = remember(items, hiddenCats, favCats) {
+                val m = items.filter { it.group.isNotEmpty() && it.group !in hiddenCats }.groupBy { it.group }
+                m.keys.sortedWith(compareByDescending<String> { it in favCats }.thenBy { it.lowercase() })
+                    .map { it to m[it]!!.groupBy { c -> normKey(c.name) }.values.toList() }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) {
+                        Text("// MON LECTEUR", color = Color(0xFF22E5FF), fontSize = 11.sp, letterSpacing = 3.sp)
+                        Text("Accueil", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (recentGroups.isNotEmpty()) item { Rail("Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
+                if (homeReco.isNotEmpty()) item { Rail("Pour vous", homeReco, null) { g -> onItem(g[0], homeReco.map { it[0] }, g) } }
+                items(byCat) { (cat, reps) ->
+                    Rail(catLabel(cat), reps.take(20), onTitle = { pendingCat = cat; section = "vod" }) { g -> onItem(g[0], reps.map { it[0] }, g) }
+                }
+            }
+            return@Column
+        }
 
         val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
         val srcItems = remember(items, srcFilter) { if (srcFilter in sources.indices) items.filter { it.srcIdx == srcFilter } else items }

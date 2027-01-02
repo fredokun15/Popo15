@@ -2401,20 +2401,24 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     val vf = remember(t, p) { player.videoFormat }
                     val af = remember(t, p) { player.audioFormat }
                     val vs = player.videoSize
+                    val w = if (vs.width > 0) vs.width else vf?.width ?: 0
+                    val h = if (vs.height > 0) vs.height else vf?.height ?: 0
+                    val vbr = vf?.bitrate?.takeIf { it > 0 } ?: vf?.averageBitrate?.takeIf { it > 0 }
+                    val lines = buildList {
+                        add("Résolution" to (if (w > 0 && h > 0) "$w × $h${resLabel(h)}" else "en cours…"))
+                        codecName(vf?.sampleMimeType, vf?.codecs)?.let { add("Codec vidéo" to it) }
+                        vf?.frameRate?.takeIf { it > 0f }?.let { add("Images/s" to "%.0f fps".format(it)) }
+                        vbr?.let { add("Débit vidéo" to "${it / 1000} kb/s") }
+                        codecName(af?.sampleMimeType, af?.codecs)?.let { add("Codec audio" to it) }
+                        af?.channelCount?.takeIf { it > 0 }?.let { add("Canaux audio" to channelsLabel(it)) }
+                        af?.sampleRate?.takeIf { it > 0 }?.let { add("Échantillonnage" to "${it / 1000f} kHz".replace(".0 kHz", " kHz")) }
+                        add("Qualité" to qualityLabel(curCh))
+                    }
                     Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        fun row(k: String, v: String?) { if (!v.isNullOrBlank()) Text("$k : $v", color = Color(0xFFD7E0EC), fontSize = 13.sp, modifier = Modifier.padding(vertical = 2.dp)) }
                         Text("Infos du flux", color = Color(0xFF22E5FF), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 4.dp))
-                        val w = if (vs.width > 0) vs.width else vf?.width ?: 0
-                        val h = if (vs.height > 0) vs.height else vf?.height ?: 0
-                        row("Résolution", if (w > 0 && h > 0) "$w × $h${resLabel(h)}" else "en cours…")
-                        row("Codec vidéo", codecName(vf?.sampleMimeType, vf?.codecs))
-                        vf?.frameRate?.takeIf { it > 0f }?.let { row("Images/s", "%.0f fps".format(it)) }
-                        val vbr = vf?.bitrate?.takeIf { it > 0 } ?: vf?.averageBitrate?.takeIf { it > 0 }
-                        row("Débit vidéo", vbr?.let { "${it / 1000} kb/s" })
-                        row("Codec audio", codecName(af?.sampleMimeType, af?.codecs))
-                        af?.channelCount?.takeIf { it > 0 }?.let { row("Canaux audio", channelsLabel(it)) }
-                        af?.sampleRate?.takeIf { it > 0 }?.let { row("Échantillonnage", "${it / 1000f} kHz".replace(".0 ", " ")) }
-                        row("Qualité", qualityLabel(curCh))
+                        lines.forEach { (k, v) ->
+                            Text("$k : $v", color = Color(0xFFD7E0EC), fontSize = 13.sp, modifier = Modifier.padding(vertical = 2.dp))
+                        }
                     }
                 }
                 // Barre de progression (VOD) ou statut EN DIRECT (Live)

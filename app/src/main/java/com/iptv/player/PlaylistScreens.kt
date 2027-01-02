@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -42,17 +43,16 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
     val scope = rememberCoroutineScope()
     BackHandler(enabled = canCancel && !loading) { onCancel() }
 
-    Column(
-        Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding()
+    NeoScreen(dim = 0.45f) { Column(
+        Modifier.align(Alignment.TopCenter).widthIn(max = 620.dp).fillMaxSize()
             .verticalScroll(rememberScrollState()).padding(24.dp)
     ) {
         Spacer(Modifier.height(24.dp))
-        Text(if (canCancel) "Ajouter une playlist" else "Mon lecteur IPTV", color = Color.White, fontSize = 24.sp)
+        Text(if (canCancel) "Ajouter une playlist" else "Mon lecteur IPTV", color = Color.White, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
         Row {
-            FilterChip(kind == "xtream", { kind = "xtream" }, { Text("Xtream Codes") })
-            Spacer(Modifier.width(8.dp))
-            FilterChip(kind == "stalker", { kind = "stalker" }, { Text("Stalker (MAC)") })
+            NeoChip("Xtream Codes", kind == "xtream") { kind = "xtream" }
+            NeoChip("Stalker (MAC)", kind == "stalker") { kind = "stalker" }
         }
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(name, { name = it }, label = { Text("Nom de la playlist (optionnel)") },
@@ -74,13 +74,13 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
                 keyboardOptions = KeyboardOptions.Default, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(10.dp))
             Row {
-                FilterChip(ext == "m3u8", { ext = "m3u8" }, { Text("HLS (.m3u8)") })
-                Spacer(Modifier.width(8.dp))
-                FilterChip(ext == "ts", { ext = "ts" }, { Text("MPEG-TS (.ts)") })
+                NeoChip("HLS (.m3u8)", ext == "m3u8") { ext = "m3u8" }
+                NeoChip("MPEG-TS (.ts)", ext == "ts") { ext = "ts" }
             }
         }
         Spacer(Modifier.height(18.dp))
         Button(
+            shape = cutShape(16.dp),
             onClick = {
                 loading = true; error = ""
                 if (kind == "stalker") {
@@ -106,15 +106,15 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
                     }
                 }
             },
-            enabled = !loading, modifier = Modifier.fillMaxWidth()
+            enabled = !loading, modifier = Modifier.fillMaxWidth().height(50.dp)
         ) { Text(if (loading) (if (progress.isNotBlank()) "Téléchargement… $progress" else "Connexion…") else "Valider la playlist") }
         if (loading) { Spacer(Modifier.height(8.dp)); Text("Le catalogue est téléchargé et mis en cache (ça peut prendre quelques minutes).", color = Color(0xFF8B98A9), fontSize = 12.sp) }
         if (canCancel) {
             Spacer(Modifier.height(8.dp))
-            TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Annuler") }
+            NeoButton("Annuler", modifier = Modifier.fillMaxWidth()) { onCancel() }
         }
-        if (error.isNotEmpty()) { Spacer(Modifier.height(12.dp)); Text(error, color = Color(0xFFF85149)) }
-    }
+        if (error.isNotEmpty()) { Spacer(Modifier.height(12.dp)); Text(error, color = Color(0xFFFF8A80)) }
+    } }
 }
 
 @Composable
@@ -125,54 +125,48 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
     var editIdx by remember { mutableStateOf(-1) }
     var tmdbKey by remember { mutableStateOf(loadTmdbKey(ctx)) }
     BackHandler { onBack() }
-    Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding().padding(16.dp)) {
-        TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF22E5FF)) }
-        Text("Mes playlists", color = Color.White, fontSize = 22.sp)
+    NeoScreen(dim = 0.45f) { Column(Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NeoIconBtn(Ic.Back, "Retour") { onBack() }
+            Spacer(Modifier.width(14.dp))
+            Text("Réglages", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        }
         Spacer(Modifier.height(12.dp))
         LazyColumn(Modifier.weight(1f)) {
             items(sources.size) { idx ->
                 val s = sources[idx]
-                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                Column(Modifier.padding(vertical = 5.dp).fillMaxWidth().clip(cutShape(16.dp)).background(Color(0xD90E1320)).padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(12.dp).clip(CircleShape).background(if (s.enabled) srcColor(idx) else Color(0xFF3A4252)))
-                        Spacer(Modifier.width(8.dp))
-                        Text(s.name.ifEmpty { "Source ${idx + 1}" }, color = if (s.enabled) Color.White else Color(0xFF6B7688), fontSize = 16.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x1AFFFFFF)).padding(horizontal = 6.dp, vertical = 1.dp)) {
-                            Text(if (s.kind == "stalker") "Stalker" else "Xtream", color = Color(0xFF9DB7FF), fontSize = 10.sp)
-                        }
-                        if (!s.enabled) {
-                            Spacer(Modifier.width(6.dp))
-                            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x33FF8A80)).padding(horizontal = 6.dp, vertical = 1.dp)) {
-                                Text("Désactivée", color = Color(0xFFFF8A80), fontSize = 10.sp)
-                            }
-                        }
+                        Box(Modifier.size(12.dp).clip(cutShape(6.dp)).background(if (s.enabled) srcColor(idx) else Neo.Line))
+                        Spacer(Modifier.width(10.dp))
+                        Text(s.name.ifEmpty { "Source ${idx + 1}" }, color = if (s.enabled) Color.White else Neo.Dim, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                        Spacer(Modifier.width(10.dp))
+                        Text(if (s.kind == "stalker") "Stalker" else "Xtream", color = Neo.Cyan, fontSize = 12.sp)
+                        if (!s.enabled) { Spacer(Modifier.width(10.dp)); Text("Désactivée", color = Color(0xFFFF8A80), fontSize = 12.sp) }
                     }
-                    Text(s.host, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 20.dp))
-                    Row(Modifier.padding(start = 16.dp, top = 2.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        TextButton(onClick = { editIdx = idx }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Éditer", color = Color(0xFF22E5FF), fontSize = 13.sp) }
-                        TextButton(onClick = { renameIdx = idx; renameText = s.name }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Renommer", color = Color(0xFF22E5FF), fontSize = 13.sp) }
-                        TextButton(onClick = { onToggle(idx) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (s.enabled) "Désactiver" else "Réactiver", color = Color(0xFFF5F547), fontSize = 13.sp) }
-                        TextButton(onClick = { onReload(idx) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Recharger", color = Color(0xFF21D07A), fontSize = 13.sp) }
-                        TextButton(onClick = { onDelete(idx) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Supprimer", color = Color(0xFFF85149), fontSize = 13.sp) }
+                    Text(s.host, color = Neo.Dim, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 22.dp, top = 2.dp))
+                    Row(Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NeoButton("Éditer") { editIdx = idx }
+                        NeoButton("Renommer") { renameIdx = idx; renameText = s.name }
+                        NeoButton("Recharger", icon = Ic.Refresh) { onReload(idx) }
+                        NeoButton(if (s.enabled) "Désactiver" else "Réactiver") { onToggle(idx) }
+                        NeoButton("Supprimer", style = 2) { onDelete(idx) }
                     }
                 }
-                Divider(color = Color(0x11FFFFFF))
             }
         }
         Spacer(Modifier.height(8.dp))
-        Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text("➕ Ajouter une playlist") }
+        NeoButton("Ajouter une playlist", style = 1, icon = Ic.Plus, big = true, modifier = Modifier.fillMaxWidth()) { onAdd() }
         Spacer(Modifier.height(16.dp))
-        Divider(color = Color(0x14FFFFFF))
         Spacer(Modifier.height(10.dp))
-        Text("🔥 Tendances", color = Color.White, fontSize = 15.sp)
+        Text("Tendances et images de fond", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         OutlinedTextField(
             tmdbKey, { tmdbKey = it; saveTmdbKey(ctx, it.trim()) }, singleLine = true,
             label = { Text("Clé API TMDB (gratuite)") }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
         )
-        Text("Crée une clé gratuite sur themoviedb.org (Réglages → API), colle-la ici pour activer la rangée Tendances dans Accueil, Films et Séries.",
-            color = Color(0xFF66738A), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-    }
+        Text("Crée une clé gratuite sur themoviedb.org (Réglages → API), colle-la ici pour activer les Tendances et les grandes images de fond des films et séries.",
+            color = Neo.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+    } }
     if (renameIdx >= 0) {
         AlertDialog(
             onDismissRequest = { renameIdx = -1 },

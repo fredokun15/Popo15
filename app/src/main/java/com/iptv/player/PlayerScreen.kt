@@ -115,8 +115,9 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         val k = posKeyFor(c) ?: return
         val d = player.duration
         if (player.currentPosition < 5000) return   // lecture pas encore partie : on n'écrase pas la reprise
-        if (d > 0 && player.currentPosition > d - 20000) prefs.edit().remove(k).remove("pos_" + c.url.hashCode()).apply()
-        else prefs.edit().putLong(k, player.currentPosition).apply()
+        val pk = "pct_" + favKey(c)   // avancement affiché dans « Continuer à regarder » ; 100 = terminé
+        if (d > 0 && player.currentPosition > d - 20000) prefs.edit().remove(k).remove("pos_" + c.url.hashCode()).putLong(pk, 100L).apply()
+        else prefs.edit().putLong(k, player.currentPosition).putLong(pk, if (d > 0) player.currentPosition * 100 / d else 0L).apply()
     }
     fun playCh(target: Ch) {
         savePosOf(curCh)
@@ -313,7 +314,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     onDoubleTap = { offset ->
                         val d = if (offset.x < boxW / 2f) -10000L else 10000L
                         player.seekTo((player.currentPosition + d).coerceAtLeast(0L))
-                        hud = if (d < 0) "⏪ -10 s" else "⏩ +10 s"
+                        hud = if (d < 0) "-10 s" else "+10 s"
                     }
                 )
             }
@@ -325,11 +326,11 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                         if (change.position.x < boxW / 2f) {
                             bright = (bright + delta).coerceIn(0.01f, 1f)
                             activity?.window?.let { w -> w.attributes = w.attributes.apply { screenBrightness = bright } }
-                            hud = "☀️ ${(bright * 100).toInt()} %"
+                            hud = "Luminosité ${(bright * 100).toInt()} %"
                         } else {
                             vol = (vol + delta).coerceIn(0f, 1f)
                             audio.setStreamVolume(AudioManager.STREAM_MUSIC, (vol * maxVol).toInt(), 0)
-                            hud = "🔊 ${(vol * 100).toInt()} %"
+                            hud = "Volume ${(vol * 100).toInt()} %"
                         }
                     }
                 )
@@ -352,7 +353,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         // Message d'erreur + bouton Réessayer (au centre)
         if (playError != null) {
             Column(
-                Modifier.align(Alignment.Center).background(Color(0xCC07090D), RoundedCornerShape(16.dp)).padding(24.dp),
+                Modifier.align(Alignment.Center).background(Color(0xCC07090D), cutShape(16.dp)).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(playError!!, color = Color.White, fontSize = 15.sp)
@@ -363,11 +364,11 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         // Contrôle central lecture/pause + saut (overlay perso)
         if (uiVisible && !showChanList && playError == null) {
             Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-                CircleBtn("⏪", 54) { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0L)) }
+                CircleBtn(Ic.Rewind, "Reculer de 10 s", 54) { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0L)) }
                 Spacer(Modifier.width(28.dp))
-                CircleBtn(if (isPlaying) "⏸" else "▶", 74) { if (player.isPlaying) player.pause() else player.play() }
+                CircleBtn(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) "Pause" else "Lecture", 76, primary = true) { if (player.isPlaying) player.pause() else player.play() }
                 Spacer(Modifier.width(28.dp))
-                CircleBtn("⏩", 54) { player.seekTo(player.currentPosition + 10000) }
+                CircleBtn(Ic.Forward, "Avancer de 10 s", 54) { player.seekTo(player.currentPosition + 10000) }
             }
         }
         if (uiVisible) {
@@ -382,10 +383,10 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 Modifier.align(Alignment.TopStart).fillMaxWidth(0.70f).padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                CircleBtn("←", 40) { onBack() }
+                CircleBtn(Ic.Back, "Retour", 42) { onBack() }
                 Spacer(Modifier.width(8.dp))
                 if (curCh.logo.isNotEmpty())
-                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x33000000))) {
+                    Box(Modifier.size(44.dp).clip(cutShape(8.dp)).background(Color(0x33000000))) {
                         AsyncImage(model = curCh.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     }
                 Spacer(Modifier.width(10.dp))
@@ -410,28 +411,25 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 }
                 badges.forEach { b ->
                     Box(
-                        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x4D000000))
-                            .border(1.dp, Color(0x59FFFFFF), RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 4.dp)
+                        Modifier.padding(start = 6.dp).clip(cutShape(10.dp)).background(Color(0x4D000000))
+                            .border(1.dp, Color(0x59FFFFFF), cutShape(10.dp)).padding(horizontal = 9.dp, vertical = 4.dp)
                     ) { Text(b, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                 }
                 if (curCh.url != null)
-                    Text(
-                        if (favTop) "♥" else "♡", color = if (favTop) Color(0xFFE53964) else Color.White, fontSize = 22.sp,
-                        modifier = Modifier.padding(start = 8.dp).tvFocus(CircleShape).clickable { onFav(curCh) }.padding(6.dp)
-                    )
+                    Box(Modifier.padding(start = 8.dp)) { CircleBtn(if (favTop) Ic.HeartOn else Ic.Heart, "Favori", 42, tint = if (favTop) Neo.Pink else Color.White) { onFav(curCh) } }
             }
         }
         if (hud.isNotEmpty()) {
             Box(
                 Modifier.align(Alignment.Center)
-                    .background(Color(0xAA000000), RoundedCornerShape(10.dp))
+                    .background(Color(0xAA000000), cutShape(10.dp))
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) { Text(hud, color = Color.White, fontSize = 18.sp) }
         }
         // EPG (programme en cours / suivant) + nom de la chaîne + playlist (éphémère, quand les contrôles sont masqués)
         if (!uiVisible && (nameFlash || epg?.first != null)) Box(
             Modifier.align(Alignment.BottomStart).padding(16.dp)
-                .background(Color(0x99000000), RoundedCornerShape(8.dp))
+                .background(Color(0x99000000), cutShape(8.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Column {
@@ -463,19 +461,19 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("CATÉGORIE", color = Color(0xFF66738A), fontSize = 9.sp)
+                        Text("Catégorie", color = Neo.Dim, fontSize = 11.sp)
                         Text(curCatName.ifEmpty { "Chaînes" }, color = Color.White, fontSize = 14.sp, maxLines = 1)
                     }
-                    if (liveCats != null) Text(if (showCatPick) "▲" else "▼", color = Color(0xFF22E5FF), fontSize = 12.sp)
+                    if (liveCats != null) NeoIcon(if (showCatPick) Ic.Up else Ic.Down, 14.dp, Neo.Cyan)
                 }
                 if (showCatPick && liveCats != null) {
                     LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp)) {
                         items(liveCats) { (cat, reps) ->
                             val sel = cat == curCatName
                             Text(
-                                cat, color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp, maxLines = 1,
+                                cat, color = if (sel) Neo.Ink else Color(0xFFCAD4E0), fontSize = 13.sp, maxLines = 1,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(cutShape(10.dp))
                                     .background(if (sel) Color(0xFF22E5FF) else Color(0x14FFFFFF))
                                     .clickable { curCatName = cat; curList = reps; chanSel = 0; showCatPick = false }
                                     .padding(horizontal = 14.dp, vertical = 11.dp)
@@ -496,7 +494,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
-                                    Modifier.size(38.dp).clip(RoundedCornerShape(7.dp)).background(Color(0xFF141B2B)),
+                                    Modifier.size(38.dp).clip(cutShape(7.dp)).background(Color(0xFF141B2B)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (c.logo.isNotEmpty()) AsyncImage(model = c.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -511,7 +509,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                                             Text(now, color = Color(0xFF8B98A9), fontSize = 10.sp, maxLines = 1)
                                     }
                                 }
-                                if (isCur) Text("▶", color = Color(0xFF22E5FF), fontSize = 11.sp)
+                                if (isCur) NeoIcon(Ic.Play, 11.dp, Neo.Cyan)
                             }
                         }
                     }
@@ -588,23 +586,23 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                 ) {
                     curList?.let { l ->
                         if (l.size > 1) {
-                            PlayerTool("📺", "Chaînes") { chanSel = l.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0); showChanList = true; uiVisible = false }
-                            PlayerTool("⏮", "Préc.") { zap(-1) }
-                            PlayerTool("⏭", "Suiv.") { zap(1) }
+                            PlayerTool(Ic.List, "Chaînes") { chanSel = l.indexOfFirst { it.url == curCh.url }.coerceAtLeast(0); showChanList = true; uiVisible = false }
+                            PlayerTool(Ic.Prev, "Préc.") { zap(-1) }
+                            PlayerTool(Ic.Next, "Suiv.") { zap(1) }
                         }
                     }
-                    PlayerTool("⛶", resizeLabels[resize]) { resize = (resize + 1) % resizeModes.size }
-                    PlayerTool("ⓘ", "Infos", menu == "info") { menu = if (menu == "info") "" else "info" }
-                    PlayerTool("Aa", "Sous-titres +") { subScale = when { subScale < 1.2f -> 1.4f; subScale < 1.6f -> 1.8f; else -> 1f }; saveSubScale(ctx, subScale) }
+                    PlayerTool(Ic.Ratio, resizeLabels[resize]) { resize = (resize + 1) % resizeModes.size }
+                    PlayerTool(Ic.Info, "Infos", menu == "info") { menu = if (menu == "info") "" else "info" }
+                    PlayerTool(Ic.TextSize, "Taille du texte") { subScale = when { subScale < 1.2f -> 1.4f; subScale < 1.6f -> 1.8f; else -> 1f }; saveSubScale(ctx, subScale) }
                     if (qualities != null && qualities.size > 1)
-                        PlayerTool("🎚", "Qualité", menu == "quality") { menu = if (menu == "quality") "" else "quality" }
+                        PlayerTool(Ic.Quality, "Qualité", menu == "quality") { menu = if (menu == "quality") "" else "quality" }
                     if (auds.size > 1)
-                        PlayerTool("🔊", "Audio", menu == "audio") { menu = if (menu == "audio") "" else "audio" }
+                        PlayerTool(Ic.Audio, "Audio", menu == "audio") { menu = if (menu == "audio") "" else "audio" }
                     if (subs.isNotEmpty())
-                        PlayerTool("💬", "Sous-titres", menu == "subs") { menu = if (menu == "subs") "" else "subs" }
+                        PlayerTool(Ic.Subs, "Sous-titres", menu == "subs") { menu = if (menu == "subs") "" else "subs" }
                     if (resumable) {
-                        PlayerTool("↺", "Recommencer") { player.seekTo(0) }
-                        PlayerTool("⏭", "Intro") { player.seekTo(player.currentPosition + 85000) }
+                        PlayerTool(Ic.Restart, "Recommencer") { player.seekTo(0) }
+                        PlayerTool(Ic.Forward, "Passer l'intro") { player.seekTo(player.currentPosition + 85000) }
                     }
                 }
             }
@@ -645,38 +643,23 @@ fun resShort(w: Int, h: Int): String? = if (h <= 0) null else when {
 }
 
 @Composable
-fun PlayerTool(icon: String, label: String, active: Boolean = false, onClick: () -> Unit) {
+fun PlayerTool(ic: Ic, label: String, active: Boolean = false, onClick: () -> Unit) {
+    val shape = cutShape(12.dp)
+    val fg = if (active) Neo.Ink else Color.White
     Row(
-        Modifier.tvFocus(RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
-            .background(if (active) Color(0x3322E5FF) else Color.Transparent)
-            .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 9.dp),
+        Modifier.tvFocus(shape).clip(shape).background(if (active) Neo.Cyan else Color.Transparent)
+            .clickable { onClick() }.padding(horizontal = 13.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(icon, fontSize = 17.sp)
-        Spacer(Modifier.width(7.dp))
-        Text(label, color = if (active) Color(0xFF22E5FF) else Color.White, fontSize = 13.sp, maxLines = 1)
+        NeoIcon(ic, 17.dp, if (active) Neo.Ink else Neo.Cyan)
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = fg, fontSize = 13.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
-fun PlayerBarBtn(label: String, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick, color = Color(0x22FFFFFF), shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.padding(horizontal = 4.dp)
-    ) {
-        Text(label, color = Color.White, fontSize = 13.sp, maxLines = 1,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
-    }
-}
-
-@Composable
-fun CircleBtn(label: String, sizeDp: Int, onClick: () -> Unit) {
-    Box(
-        Modifier.size(sizeDp.dp).clip(CircleShape).background(Color(0x40FFFFFF))
-            .border(1.dp, Color(0x33FFFFFF), CircleShape).tvFocus(CircleShape).clickable { onClick() },
-        contentAlignment = Alignment.Center
-    ) { Text(label, color = Color.White, fontSize = (sizeDp / 2).sp) }
-}
+fun CircleBtn(ic: Ic, label: String, sizeDp: Int, primary: Boolean = false, tint: Color = Color.White, onClick: () -> Unit) =
+    NeoIconBtn(ic, label, tint = if (primary) Neo.Ink else tint, fill = if (primary) Neo.Cyan else Color(0xB307080F), size = sizeDp.dp, onClick = onClick)
 
 @Composable
 fun PlayerSubMenu(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
@@ -686,9 +669,9 @@ fun PlayerSubMenu(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
         options.forEachIndexed { i, o ->
             val sel = i == selected
             Text(
-                o, color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 14.sp, maxLines = 1,
+                o, color = if (sel) Neo.Ink else Color(0xFFCAD4E0), fontSize = 14.sp, maxLines = 1,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(cutShape(10.dp))
                     .background(if (sel) Color(0xFF22E5FF) else Color(0x14FFFFFF))
                     .clickable { onPick(i) }.padding(horizontal = 16.dp, vertical = 11.dp)
             )

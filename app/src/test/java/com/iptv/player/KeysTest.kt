@@ -69,4 +69,10 @@ class KeysTest {
         assertEquals("[1]", DiskCache.read(f, Load.DISK, 1_000)); assertEquals(n + 1, DiskCache.stale.get())
         f.delete()
     }
+    @Test fun titrePropre() {
+        assertEquals("Dune", cleanTitle("FR - Dune (2021) [4K]"))
+        assertEquals("Été brûlant", cleanTitle("|FR| Été brûlant 1080p".replace("|FR| ", "FR : ")))
+        assertEquals("Ligne 9", cleanTitle("Ligne 9 · Saison 2 · E4"))
+        assertEquals("Spider-Man", cleanTitle("Spider-Man"))
+    }
 }

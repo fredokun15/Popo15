@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -38,84 +39,70 @@ fun SeriesScreen(data: SeriesData, lastKey: String, followed: Boolean, onFollow:
     var tv by remember(data.name) { mutableStateOf<Tv.Info?>(null) }
     LaunchedEffect(data.name) { tv = try { withContext(Dispatchers.IO) { Tv.lookup(data.name) } } catch (_: Exception) { null } }
     val eps = data.episodesBySeason[season] ?: emptyList()
-    Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().background(Color(0xFF0E1320)).clickable { onBack() }.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("←", color = Color(0xFF22E5FF), fontSize = 20.sp)
-            Spacer(Modifier.width(8.dp))
-            Text("Retour", color = Color(0xFF22E5FF), fontSize = 15.sp)
-        }
-        LazyColumn(Modifier.fillMaxSize()) {
+    val art = rememberArt(data.name, true)
+    NeoScreen(art.image, data.cover) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                Row(Modifier.fillMaxWidth().padding(12.dp)) {
-                    AsyncImage(
-                        model = data.cover.ifEmpty { null }, contentDescription = data.name, contentScale = ContentScale.Crop,
-                        modifier = Modifier.width(112.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF141B2B))
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(data.name, color = Color.White, fontSize = 17.sp, maxLines = 3)
-                        Spacer(Modifier.height(6.dp))
-                        ratingNum(data.rating)?.let { Text("⭐ ${"%.1f".format(it)}", color = Color(0xFFF5C518), fontSize = 13.sp) }
-                        if (data.genre.isNotBlank()) Text(data.genre, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1)
-                        if (data.releaseDate.length >= 4) Text(data.releaseDate.take(4), color = Color(0xFF8B98A9), fontSize = 12.sp)
-                        Spacer(Modifier.height(8.dp))
-                        tv?.let { t ->
-                            val (label, col) = when (t.status) {
-                                "Running", "To Be Determined", "In Development" -> "🟢 En cours" to Color(0xFF22C55E)
-                                "Ended" -> "⚪ Terminée" to Color(0xFF8B98A9)
-                                else -> (if (t.status.isNotBlank()) t.status else "") to Color(0xFF8B98A9)
-                            }
-                            if (label.isNotBlank())
-                                Box(Modifier.clip(RoundedCornerShape(8.dp)).background(col.copy(alpha = 0.18f)).padding(horizontal = 8.dp, vertical = 3.dp)) {
-                                    Text(label, color = col, fontSize = 12.sp)
-                                }
-                            if (t.nextDate.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text("Prochain épisode : ${fmtDate(t.nextDate)}", color = Color(0xFF22E5FF), fontSize = 12.sp)
-                            }
-                        }
-                        if (data.seasons.isNotEmpty()) {
-                            Spacer(Modifier.height(8.dp))
-                            PillButton(if (followed) "✓ Suivie" else "+ Suivre", filled = followed) { onFollow() }
-                        }
+                DetailHead(data.name, listOfNotNull(
+                    ratingNum(data.rating)?.let { "%.1f / 10".format(it) }, data.releaseDate.take(4).takeIf { it.length == 4 }, data.genre.takeIf { it.isNotBlank() },
+                    tv?.let { when (it.status) { "Running", "To Be Determined", "In Development" -> "En cours"; "Ended" -> "Terminée"; else -> null } }
+                ), onBack)
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    tv?.nextDate?.takeIf { it.isNotBlank() }?.let { Text("Prochain épisode : ${fmtDate(it)}", color = Neo.Cyan, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp)) }
+                    if (eps.isNotEmpty()) Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val last = eps.firstOrNull { favKey(it) == lastKey }
+                        NeoButton(if (last != null) "Reprendre ${last.name.substringBefore(" · ")}" else "Regarder ${eps[0].name.substringBefore(" · ")}", style = 1, icon = Ic.Play, big = true) { onPlay(last ?: eps[0], eps) }
+                        NeoButton(if (followed) "Suivie" else "Suivre", style = if (followed) 0 else 2, icon = if (followed) Ic.Check else Ic.Plus, big = true) { onFollow() }
                     }
+                    Synopsis(data.plot.ifBlank { art.overview })
                 }
-                if (data.plot.isNotBlank())
-                    Text(data.plot, color = Color(0xFFCAD4E0), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 if (data.seasons.size > 1)
-                    LazyRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                        items(data.seasons) { se ->
-                            val sel = se == season
-                            Text(
-                                if (se.toIntOrNull() != null) "Saison $se" else se, color = if (sel) Color.White else Color(0xFFCAD4E0), fontSize = 13.sp,
-                                modifier = Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
-                                    .background(if (sel) Color(0xFF22E5FF) else Color(0xFF141B2B))
-                                    .clickable { season = se }.padding(horizontal = 14.dp, vertical = 8.dp)
-                            )
-                        }
+                    LazyRow(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                        items(data.seasons) { se -> NeoChip(if (se.toIntOrNull() != null) "Saison $se" else se, se == season) { season = se } }
                     }
-                else Spacer(Modifier.height(6.dp))
+                else Spacer(Modifier.height(14.dp))
             }
             items(eps) { ep ->
+                val cur = lastKey.isNotEmpty() && favKey(ep) == lastKey
+                val shape = cutShape(14.dp)
                 Row(
-                    Modifier.fillMaxWidth().tvFocus(RoundedCornerShape(8.dp)).clickable { onPlay(ep, eps) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp).widthIn(max = 720.dp).fillMaxWidth().tvFocus(shape).clip(shape)
+                        .background(Color(0xD90E1320)).clickable { onPlay(ep, eps) }.padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.width(98.dp).height(55.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF141B2B)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.width(104.dp).height(58.dp).clip(cutShape(10.dp)).background(Neo.Card), contentAlignment = Alignment.Center) {
                         if (ep.logo.isNotEmpty()) AsyncImage(model = ep.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        else Text("▶", color = Color(0xFF22E5FF), fontSize = 18.sp)
+                        else NeoIcon(Ic.Play, 18.dp, Neo.Cyan)
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Text(ep.name, color = Color.White, fontSize = 13.sp, maxLines = 2, modifier = Modifier.weight(1f))
-                    if (lastKey.isNotEmpty() && favKey(ep) == lastKey) Text("Dernier vu", color = Color(0xFF22E5FF), fontSize = 10.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(ep.name, color = Color.White, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, fontWeight = FontWeight.SemiBold)
+                        if (cur) Text("Dernier vu", color = Neo.Cyan, fontSize = 12.sp)
+                    }
                 }
             }
-            if (eps.isEmpty()) item { Text("Aucun épisode disponible.", color = Color(0xFF8B98A9), modifier = Modifier.padding(16.dp)) }
+            if (eps.isEmpty()) item { Text("Aucun épisode disponible.", color = Neo.Dim, modifier = Modifier.padding(16.dp)) }
         }
     }
+}
+
+// Retour, titre et repères d'une fiche (film ou série), posés sur la grande image
+@Composable
+fun DetailHead(title: String, facts: List<String>, onBack: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
+        val phone = maxWidth < 600.dp
+        Column {
+            NeoIconBtn(Ic.Back, "Retour") { onBack() }
+            Spacer(Modifier.height(if (phone) 170.dp else 26.dp))
+            Text(title, color = Color.White, fontSize = if (title.length > 22) 28.sp else 38.sp, lineHeight = if (title.length > 22) 32.sp else 42.sp,
+                fontWeight = FontWeight.Bold, maxLines = 3, modifier = Modifier.widthIn(max = 560.dp))
+            if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), color = Neo.Soft, fontSize = 14.sp, modifier = Modifier.widthIn(max = 560.dp).padding(top = 6.dp))
+        }
+    }
+}
+@Composable
+fun Synopsis(t: String) {
+    if (t.isNotBlank()) Text(t, color = Neo.Soft, fontSize = 15.sp, lineHeight = 22.sp, fontFamily = FontFamily.SansSerif, modifier = Modifier.widthIn(max = 560.dp).padding(top = 16.dp))
 }
 
 @Composable
@@ -142,18 +129,18 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
     }
     LazyColumn(Modifier.fillMaxSize()) {
         if (sportReps.isNotEmpty()) {
-            item { Text("Chaînes sport", color = Color(0xFF8B98A9), fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp)) }
+            item { RailTitle("Chaînes sport", null) }
             item {
-                LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp)) {
                     items(sportReps) { ch ->
                         Row(
-                            Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(Color(0xFF141B2B))
+                            Modifier.padding(end = 8.dp).tvFocus(cutShape(10.dp)).clip(cutShape(10.dp)).background(Color(0xFF141B2B))
                                 .clickable { onPlay(ch) }.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF07080F)), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(26.dp).clip(cutShape(6.dp)).background(Color(0xFF07080F)), contentAlignment = Alignment.Center) {
                                 if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                                else Text("⚽", fontSize = 12.sp)
+                                else NeoIcon(Ic.Foot, 16.dp, Neo.Cyan)
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(ch.name, color = Color.White, fontSize = 12.sp, maxLines = 1)
@@ -169,7 +156,7 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
             Foot.LEAGUES.forEach { (lname, _) ->
                 val lm = ms.filter { it.league == lname && it.ts > System.currentTimeMillis() - 2 * 60 * 60 * 1000L }
                 if (lm.isNotEmpty()) {
-                    item { Text(lname, color = Color(0xFF22E5FF), fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 2.dp)) }
+                    item { RailTitle(lname, null) }
                     items(lm) { m -> MatchRow(m, channelsFor(m), onPlay) }
                 }
             }
@@ -179,32 +166,31 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
 
 @Composable
 fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 5.dp).fillMaxWidth().clip(cutShape(16.dp)).background(Color(0xD90E1320)).padding(horizontal = 14.dp, vertical = 11.dp)) {
         Text(fmtMatch(m.ts), color = Color(0xFF8B98A9), fontSize = 11.sp)
-        Text("${m.home}  —  ${m.away}", color = Color.White, fontSize = 14.sp, maxLines = 1)
+        Text("${m.home}  —  ${m.away}", color = Color.White, fontSize = 16.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
         if (channels.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
                 channels.forEach { ch ->
                     Text(
-                        "📺 ${ch.name}", color = Color(0xFF22E5FF), fontSize = 12.sp, maxLines = 1,
-                        modifier = Modifier.padding(end = 8.dp).tvFocus(RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
+                        ch.name, color = Color(0xFF22E5FF), fontSize = 12.sp, maxLines = 1,
+                        modifier = Modifier.padding(end = 8.dp).tvFocus(cutShape(8.dp)).clip(cutShape(8.dp))
                             .background(Color(0x2622E5FF)).clickable { onPlay(ch) }.padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 }
             }
         }
-        Divider(color = Color(0x0DFFFFFF), modifier = Modifier.padding(top = 8.dp))
     }
 }
 
 @Composable
-fun RowScope.DiscoverBtn(icon: String, label: String, col: Color, onClick: () -> Unit) {
+fun RowScope.DiscoverBtn(icon: Ic, label: String, col: Color, onClick: () -> Unit) {
     Column(
-        Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(col.copy(alpha = 0.18f))
-            .tvFocus(RoundedCornerShape(14.dp)).clickable { onClick() }.padding(vertical = 12.dp),
+        Modifier.weight(1f).clip(cutShape(14.dp)).background(col.copy(alpha = 0.55f))
+            .tvFocus(cutShape(14.dp)).clickable { onClick() }.padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(icon, fontSize = 22.sp)
+        NeoIcon(icon, 24.dp, Color.White)
         Spacer(Modifier.height(3.dp))
         Text(label, color = Color.White, fontSize = 11.sp, maxLines = 1)
     }
@@ -216,12 +202,11 @@ fun DiscoverScreen(candidates: List<Ch>, onVerdict: (Ch, Int) -> Unit, onOpen: (
     BackHandler { onBack() }
     var idx by remember { mutableIntStateOf(0) }
     var rated by remember { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding().padding(16.dp)) {
+    NeoScreen(poster = candidates.getOrNull(idx)?.logo ?: "", dim = 0.6f) { Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("← Retour", color = Color(0xFF22E5FF), fontSize = 14.sp,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onBack() }.padding(8.dp))
+            NeoIconBtn(Ic.Back, "Retour") { onBack() }
             Spacer(Modifier.weight(1f))
-            Text("✨ Découverte", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("Découverte", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Text("$rated notés", color = Color(0xFF8B98A9), fontSize = 12.sp)
         }
@@ -238,7 +223,7 @@ fun DiscoverScreen(candidates: List<Ch>, onVerdict: (Ch, Int) -> Unit, onOpen: (
         }
         Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
-                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF0E1320)).clickable { onOpen(ch) },
+                Modifier.weight(1f).fillMaxWidth().clip(cutShape(18.dp)).background(Color(0x990E1320)).clickable { onOpen(ch) },
                 contentAlignment = Alignment.Center
             ) {
                 if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
@@ -252,15 +237,15 @@ fun DiscoverScreen(candidates: List<Ch>, onVerdict: (Ch, Int) -> Unit, onOpen: (
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DiscoverBtn("👎", "Pas pour moi", Color(0xFFDB2360)) { onVerdict(ch, -1); rated++; idx++ }
-            DiscoverBtn("⏭", "Pas vu", Color(0xFF3A4252)) { idx++ }
-            DiscoverBtn("👍", "J'aime", Color(0xFF21D07A)) { onVerdict(ch, 1); rated++; idx++ }
+            DiscoverBtn(Ic.Dislike, "Pas pour moi", Color(0xFFDB2360)) { onVerdict(ch, -1); rated++; idx++ }
+            DiscoverBtn(Ic.Next, "Pas vu", Color(0xFF3A4252)) { idx++ }
+            DiscoverBtn(Ic.Like, "J'aime", Color(0xFF21D07A)) { onVerdict(ch, 1); rated++; idx++ }
         }
-    }
+    } }
 }
 
 @Composable
-fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: (String) -> Unit, onBack: () -> Unit) {
+fun VodInfoScreen(ch: Ch, cfg: Cfg, resumed: Boolean, fav: Boolean, onFav: () -> Unit, onPlay: (String) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     var info by remember { mutableStateOf<VodInfo?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -272,50 +257,30 @@ fun VodInfoScreen(ch: Ch, cfg: Cfg, onPlay: (String) -> Unit, onBack: () -> Unit
         finally { loading = false }
     }
     BackHandler { onBack() }
-    Column(
-        Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding()
-            .verticalScroll(rememberScrollState()).padding(16.dp)
-    ) {
-        TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF22E5FF)) }
-        Row {
-            val img = (info?.image?.ifEmpty { ch.logo } ?: ch.logo)
-            AsyncImage(
-                model = img.ifEmpty { null }, contentDescription = ch.name, contentScale = ContentScale.Crop,
-                modifier = Modifier.width(120.dp).aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(8.dp)).background(Color(0xFF141B2B))
-            )
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(ch.name, color = Color.White, fontSize = 20.sp, maxLines = 3)
-                info?.let { i ->
-                    val chips = listOfNotNull(
-                        i.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
-                        i.genre.takeIf { it.isNotBlank() },
-                        i.duration.takeIf { it.isNotBlank() }
-                    ).joinToString("  •  ")
-                    if (chips.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(chips, color = Color(0xFF8B98A9), fontSize = 13.sp)
+    val art = rememberArt(ch.name, false)
+    val i = info
+    val plot = (i?.plot ?: "").ifBlank { art.overview }
+    NeoScreen(art.image, i?.image?.ifEmpty { ch.logo } ?: ch.logo) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            DetailHead(ch.name, listOfNotNull(ratingNum(i?.rating?.ifBlank { ch.rating } ?: ch.rating)?.let { "%.1f / 10".format(it) },
+                i?.genre?.takeIf { it.isNotBlank() }, i?.duration?.takeIf { it.isNotBlank() }), onBack)
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    NeoButton(if (resumed) "Reprendre" else "Regarder", style = 1, icon = Ic.Play, big = true) { onPlay(plot) }
+                    i?.trailer?.takeIf { it.isNotBlank() }?.let { tr ->
+                        NeoButton("Bande-annonce", style = 2, big = true) {
+                            val url = if (tr.startsWith("http")) tr
+                            else "https://www.youtube.com/watch?v=" + tr.substringAfterLast("=").substringAfterLast("/").substringBefore("&")
+                            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        }
                     }
+                    NeoIconBtn(if (fav) Ic.HeartOn else Ic.Heart, "Favori", tint = if (fav) Neo.Pink else Color.White, size = 48.dp) { onFav() }
                 }
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = { onPlay(info?.plot ?: "") }) { Text("▶ Lire") }
-                info?.trailer?.takeIf { it.isNotBlank() }?.let { tr ->
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = {
-                        val url = if (tr.startsWith("http")) tr
-                        else "https://www.youtube.com/watch?v=" + tr.substringAfterLast("=").substringAfterLast("/").substringBefore("&")
-                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                    }) { Text("▶ Bande-annonce") }
-                }
+                if (loading) Text("Chargement des infos…", color = Neo.Dim, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+                Synopsis(plot)
+                i?.director?.takeIf { it.isNotBlank() }?.let { Text("Réalisation : $it", color = Neo.Dim, fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp)) }
+                i?.cast?.takeIf { it.isNotBlank() }?.let { Text("Avec $it", color = Neo.Dim, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.widthIn(max = 560.dp).padding(top = 4.dp)) }
             }
-        }
-        Spacer(Modifier.height(16.dp))
-        if (loading) Text("Chargement des infos…", color = Color.Gray)
-        info?.let { i ->
-            if (i.director.isNotBlank()) { Text("Réalisation : ${i.director}", color = Color(0xFF8B98A9), fontSize = 13.sp); Spacer(Modifier.height(4.dp)) }
-            if (i.cast.isNotBlank()) { Text("Casting : ${i.cast}", color = Color(0xFF8B98A9), fontSize = 13.sp); Spacer(Modifier.height(12.dp)) }
-            if (i.plot.isNotBlank()) Text(i.plot, color = Color(0xFFCDD6E0), fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
 }

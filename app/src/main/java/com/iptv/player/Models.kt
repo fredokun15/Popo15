@@ -150,20 +150,22 @@ fun saveTastes(c: Context, liked: Set<String>, disliked: Set<String>) {
         .putString("taste_dislike", disliked.joinToString("\n")).apply()
 }
 // Lus récemment, par type (live / vod / series), plus récent en tête
-data class Recent(val url: String, val name: String, val logo: String = "", val cmd: String = "", val src: String = "")
+data class Recent(val url: String, val name: String, val logo: String = "", val cmd: String = "", val src: String = "", val at: Long = 0L)
 private fun flat(s: String) = s.replace('\t', ' ').replace('\n', ' ')
 private fun writeRecents(c: Context, section: String, l: List<Recent>) {
     c.iptvPrefs().edit().putString("recents_$section",
-        l.joinToString("\n") { listOf(it.url, it.name, it.logo, it.cmd, it.src).joinToString("\t") { f -> flat(f) } }).apply()
+        l.joinToString("\n") { listOf(it.url, it.name, it.logo, it.cmd, it.src, it.at.toString()).joinToString("\t") { f -> flat(f) } }).apply()
 }
 fun pushRecent(c: Context, section: String, ch: Ch, cfg: Cfg) {
-    val r = Recent(ch.url ?: return, ch.name, ch.logo, ch.cmd, srcTag(cfg))
-    writeRecents(c, section, (listOf(r) + loadRecents(c, section).filter { it.url != r.url }).take(12))
+    val r = Recent(ch.url ?: return, ch.name, ch.logo, ch.cmd, srcTag(cfg), System.currentTimeMillis())
+    // Une série ne prend qu'une place : le dernier épisode lancé
+    val serie = if (section == "series" && ch.name.contains(" · Saison")) ch.name.substringBefore(" · Saison") + " · Saison" else null
+    writeRecents(c, section, (listOf(r) + loadRecents(c, section).filter { it.url != r.url && (serie == null || !it.name.startsWith(serie)) }).take(12))
 }
 fun loadRecents(c: Context, section: String): List<Recent> {
     val s = c.iptvPrefs().getString("recents_$section", "") ?: ""
     return s.split("\n").filter { it.contains("\t") }.map { l ->
-        val p = l.split("\t"); Recent(p[0], p[1], p.getOrElse(2) { "" }, p.getOrElse(3) { "" }, p.getOrElse(4) { "" })
+        val p = l.split("\t"); Recent(p[0], p[1], p.getOrElse(2) { "" }, p.getOrElse(3) { "" }, p.getOrElse(4) { "" }, p.getOrElse(5) { "" }.toLongOrNull() ?: 0L)
     }
 }
 // Élément relançable, rattaché à sa playlist d'origine (null si elle est supprimée ou désactivée)
@@ -205,7 +207,7 @@ fun migrateSource(c: Context, old: Cfg, new: Cfg) {
     saveFollows(c, loadFollows(c).map { if (it.src == from) it.copy(src = to, lastKey = remapKey(it.lastKey, old, new)) else it })
     val ed = p.edit()
     p.all.forEach { (k, v) ->
-        if (k.startsWith("pos_") && v is Long) { val n = remapKey(k, old, new); if (n != k) { ed.putLong(n, v); ed.remove(k) } }
+        if ((k.startsWith("pos_") || k.startsWith("pct_")) && v is Long) { val n = remapKey(k, old, new); if (n != k) { ed.putLong(n, v); ed.remove(k) } }
     }
     ed.apply()
 }

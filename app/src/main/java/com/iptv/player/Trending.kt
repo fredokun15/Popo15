@@ -7,7 +7,15 @@ import java.net.URL
 import java.io.File
 
 /* ---------------- Tendances (TMDB) ---------------- */
-data class TrendItem(val title: String, val year: String, val poster: String)
+data class Art(val image: String = "", val overview: String = "")
+data class TrendItem(val title: String, val year: String, val poster: String, val tv: Boolean = false, val art: Art = Art())
+
+// "FR - Dune (2021) [4K]" -> "Dune" : titre propre, accents compris, pour la recherche d'image
+private val RE_TITLE_PREFIX = Regex("^\\s*[|\\[(]?[A-Z]{2,4}[|\\])]?\\s*[-|:]\\s+")
+private val RE_TITLE_NOISE = Regex("(?i)\\b(4k|uhd|2160p|fhd|1080p|720p|hdr|hevc|h\\.?26[45]|x26[45]|multi|truefrench|vostfr|vff|vfq|vf)\\b")
+fun cleanTitle(name: String): String = name.substringBefore(" · ")
+    .replace(Regex("\\[[^\\]]*\\]|\\([^)]*\\)"), " ").replace(RE_TITLE_PREFIX, " ").replace(RE_TITLE_NOISE, " ")
+    .replace(Regex("\\s+"), " ").trim(' ', '-', '|', ':', '.').ifBlank { name.trim() }
 
 object Trending {
     private const val TTL = 24L * 60 * 60 * 1000 // 24 h
@@ -57,6 +65,31 @@ object Trending {
         } catch (_: Exception) { emptySet() }
     }
 
+    // Grande image + résumé d'un titre. Gardés 30 jours : une seule recherche par titre.
+    private val arts = java.util.concurrent.ConcurrentHashMap<String, Art>()
+    private fun artOf(o: JSONObject): Art {
+        val b = o.optString("backdrop_path")
+        return Art(if (b.isNotBlank() && b != "null") "https://image.tmdb.org/t/p/w1280$b" else "", o.optString("overview"))
+    }
+    fun cachedArt(title: String, tv: Boolean): Art? = arts["$tv|" + cleanTitle(title)]
+    fun art(ctx: Context, key: String, title: String, tv: Boolean): Art {
+        val t = cleanTitle(title); val id = "$tv|$t"
+        arts[id]?.let { return it }
+        if (key.isBlank() || t.isBlank()) return Art()
+        return try {
+            val f = File(ctx.catalogDir(), "art_" + id.hashCode() + ".json")
+            val raw = DiskCache.read(f, Load.FRESH, 30L * 24 * 3600 * 1000) ?: get("https://api.themoviedb.org/3/search/" + (if (tv) "tv" else "movie") +
+                "?api_key=$key&language=fr-FR&query=" + java.net.URLEncoder.encode(t, "UTF-8")).also { if (it.contains("\"results\"")) DiskCache.write(f, it) }
+            val arr = JSONObject(raw).optJSONArray("results") ?: return Art()
+            val k = normKey(t)
+            // Titre identique exigé : mieux vaut le décor que l'image d'un autre film
+            val hit = (0 until arr.length()).map { arr.getJSONObject(it) }.firstOrNull { o ->
+                listOf("title", "name", "original_title", "original_name").any { o.optString(it).let { x -> x.isNotBlank() && normKey(x) == k } }
+            }
+            (if (hit != null) artOf(hit) else Art()).also { arts[id] = it }
+        } catch (_: Exception) { Art() }
+    }
+
     private fun get(u: String): String {
         val c = URL(u).openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 20000
@@ -78,7 +111,7 @@ object Trending {
                 val date = if (type == "tv") o.optString("first_air_date") else o.optString("release_date")
                 val p = o.optString("poster_path")
                 val poster = if (p.isNotBlank() && p != "null") "https://image.tmdb.org/t/p/w342$p" else ""
-                if (title.isNotBlank()) out.add(TrendItem(title, date.take(4), poster))
+                if (title.isNotBlank()) out.add(TrendItem(title, date.take(4), poster, type == "tv", artOf(o)))
             }
         } catch (_: Exception) {}
         return out

@@ -27,16 +27,7 @@ class MainActivity : ComponentActivity() {
                 .build()
         )
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF22E5FF),
-                    onPrimary = Color(0xFF05080F),
-                    secondary = Color(0xFFFF3D8B),
-                    tertiary = Color(0xFFF5F547),
-                    background = Color(0xFF07080F),
-                    surface = Color(0xFF0E1320)
-                )
-            ) { App() }
+            NeoTheme { App() }
         }
     }
 }

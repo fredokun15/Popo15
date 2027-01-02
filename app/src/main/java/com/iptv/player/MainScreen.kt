@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.items
@@ -224,7 +226,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     fun openSection(force: Boolean = false) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
         showSearch = false; searchByActor = false; actorTitles = emptySet()   // la recherche ne traîne pas d'une page à l'autre
-        if (section == "home" && force) listOf("vod", "series", "live").forEach { ensureSection(it, true) }
+        if (section == "home" && force) listOf("vod", "series").forEach { ensureSection(it, true) }
         else ensureSection(curSec, force)
     }
     // Masque des catégories : retire leurs titres de la mémoire (ils restent sur le disque)
@@ -243,8 +245,10 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     // Lecture lancée (ou épisode enchaîné) : historique + suivi de la série
     fun onPlayed(ch: Ch) {
         if (ch.url == null) return
-        pushRecent(ctx, kindOf(ch), ch, srcOf(ch)); recentsVer++
         val sc = seriesCh; val d = seriesData
+        // Un épisode est retenu sous le nom de sa série : "Ligne 9 · Saison 2 · E4"
+        val shown = if (kindOf(ch) == "series" && sc != null && d != null) ch.copy(name = sc.name.replace(" · ", " ") + " · " + episodeLabel(ch), logo = d.cover.ifEmpty { sc.logo }.ifEmpty { ch.logo }) else ch
+        pushRecent(ctx, kindOf(ch), shown, srcOf(ch)); recentsVer++
         if (kindOf(ch) == "series" && sc != null && d != null) {
             val key = favKey(ch)
             val base = followOf(sc) ?: Follow(sc.seriesId!!, srcTag(srcOf(sc)), sc.name, d.cover.ifEmpty { sc.logo })
@@ -319,10 +323,8 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     LaunchedEffect(selCat, section) {
         if (selCat.isNotEmpty() && (section == "vod" || section == "series")) loadOneCat(section, selCat)
     }
-    // Accueil : une fois les films prêts, séries et chaînes se chargent en fond (catégories + suivi)
-    LaunchedEffect(section, doneSecs["vod"], doneSecs["series"]) {
-        if (section == "home" && doneSecs["vod"] == true) { if (doneSecs["series"] != true) ensureSection("series") else ensureSection("live") }
-    }
+    // Accueil : les séries se chargent en fond après les films. Le Live attend qu'on l'ouvre.
+    LaunchedEffect(section, doneSecs["vod"]) { if (section == "home" && doneSecs["vod"] == true) ensureSection("series") }
     // Guide TV : une fois toutes les chaînes reçues
     LaunchedEffect(section, doneSecs["live"]) {
         if (section == "live" && doneSecs["live"] == true) {
@@ -346,7 +348,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     }
     // Séries suivies : une fois par jour, nouveaux épisodes dans la playlist + prochaine diffusion
     LaunchedEffect(section, follows.size) {
-        if (section != "home") return@LaunchedEffect
+        if (section != "home" && section != "series") return@LaunchedEffect
         val day = 24L * 3600 * 1000
         for (f in follows.filter { System.currentTimeMillis() - it.checkedAt > day }) {
             val i = sources.indexOfFirst { srcTag(it) == f.src && it.enabled }
@@ -384,7 +386,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     }
     if (vodInfo != null) {
         val g = vodGroup
-        VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), onPlay = { plot -> val c = vodInfo!!; vodInfo = null; openPlayer(c, null, g, plot) }, onBack = { vodInfo = null })
+        VodInfoScreen(vodInfo!!, srcOf(vodInfo!!), resumed = percentOf(ctx, vodInfo!!) in 1..99, fav = favKey(vodInfo!!) in favCh, onFav = { toggleFav(vodInfo!!) }, onPlay = { plot -> val c = vodInfo!!; vodInfo = null; openPlayer(c, null, g, plot) }, onBack = { vodInfo = null })
         return
     }
     if (seriesData != null) {
@@ -392,7 +394,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         return
     }
     if (seriesLoading) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF07080F)), Alignment.Center) { CircularProgressIndicator() }
+        NeoScreen(poster = seriesCh?.logo ?: "", dim = 0.3f) { CircularProgressIndicator(Modifier.align(Alignment.Center)) }
         return
     }
     if (discover) {
@@ -416,26 +418,60 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         return
     }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().background(Color(0xFF07080F)).padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState())
-                    .clip(RoundedCornerShape(26.dp)).background(Color(0xFF0E1320))
-                    .border(1.dp, Color(0x3322E5FF), RoundedCornerShape(26.dp)).padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SectionBtn("⌂ Accueil", section == "home") { section = "home" }
-                SectionBtn("Live TV", section == "live") { section = "live" }
-                SectionBtn("Films", section == "vod") { section = "vod" }
-                SectionBtn("Séries", section == "series") { section = "series" }
-                SectionBtn("⚽ Foot", section == "foot") { section = "foot" }
+    // Retour : vide la catégorie, puis revient à l'Accueil avant de quitter
+    BackHandler(enabled = section != "home") { if (selCat.isNotEmpty() && section != "foot") selCat = "" else section = "home" }
+
+    // Accueil : calculé hors de l'affichage, l'écran reste fluide pendant le chargement
+    val isHome = section == "home"
+    val vodL = memCache["vod"]; val seriesL = memCache["series"]
+    val home by produceState(HomeData(), isHome, vodL, seriesL, trendMovies, trendTv, favCh, likedKeys, dislikedKeys, recentsVer, sources) {
+        if (isHome) value = withContext(Dispatchers.Default) {
+            val films = vodL ?: emptyList(); val series = seriesL ?: emptyList()
+            val resume = (loadRecents(ctx, "vod") + loadRecents(ctx, "series") + loadRecents(ctx, "home")).distinctBy { it.url }.sortedByDescending { it.at }
+                .mapNotNull { recentCh(it, sources) }.filter { kindOf(it) != "live" }
+            val urls = resume.mapNotNull { it.url }.toSet()
+            val full = films.filter { it.url != null && it.url in urls }.associateBy { it.url }
+            val fIdx = HashMap<String, Ch>(); films.forEach { fIdx.putIfAbsent(it.nk, it) }
+            val sIdx = HashMap<String, Ch>(); series.forEach { sIdx.putIfAbsent(it.nk, it) }
+            val mixed = (0 until maxOf(trendMovies.size, trendTv.size)).flatMap { listOfNotNull(trendMovies.getOrNull(it), trendTv.getOrNull(it)) }
+            HomeData(
+                mixed.map { t -> t to (if (t.tv) sIdx else fIdx)[normKey(t.title)] }.sortedBy { if (it.second == null) 1 else 0 },
+                recommend(films + series, urls, favCh, likedKeys, dislikedKeys),
+                resume.map { Resume(full[it.url] ?: it, percentOf(ctx, it)) }.filter { it.percent < 100 }.take(12)
+            )
+        }
+    }
+    fun heroOf(r: Resume) = Hero(r.ch.name.substringBefore(" · "), listOfNotNull("Continuer à regarder", r.ch.name.substringAfter(" · ", "").ifEmpty { null }).joinToString("  ·  "),
+        r.ch.logo, kindOf(r.ch) == "series", play = { openPlayer(r.ch) }, playLabel = "Reprendre", info = if (r.ch.streamId != null && kindOf(r.ch) == "vod") ({ onItem(r.ch) }) else null)
+    fun heroOf(t: TrendItem, c: Ch?) = Hero(t.title, listOfNotNull("Tendance", if (t.tv) "Série" else "Film", t.year.ifEmpty { null }).joinToString("  ·  "), t.poster, t.tv, t.art,
+        play = if (c?.url != null) ({ openPlayer(c, null, listOf(c), t.art.overview) }) else null, playLabel = if (t.tv) "Voir les épisodes" else "Regarder",
+        info = if (c != null) ({ onItem(c, null, listOf(c)) }) else null)
+    fun heroOf(g: List<Ch>) = g[0].let { c -> Hero(c.name, listOf("Pour vous", if (c.url == null) "Série" else "Film").joinToString("  ·  "), c.logo, c.url == null,
+        play = if (c.url != null) ({ openPlayer(c, null, g) }) else null, playLabel = if (c.url == null) "Voir les épisodes" else "Regarder", info = { onItem(c, null, g) }) }
+    var picked by remember(reloadKey) { mutableStateOf<Hero?>(null) }   // titre survolé à la télécommande
+    val hero = if (!isHome) null else picked ?: home.resume.firstOrNull()?.let { heroOf(it) }
+        ?: home.trends.firstOrNull { it.second != null }?.let { heroOf(it.first, it.second) } ?: home.reco.firstOrNull()?.let { heroOf(it) }
+        ?: home.trends.firstOrNull()?.let { heroOf(it.first, null) }
+    val heroArt = if (hero != null) rememberArt(hero.title, hero.tv, hero.art) else Art()
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Neo.Bg)) {
+    val wide = maxWidth >= 600.dp && maxWidth > maxHeight
+    val short = maxHeight < 480.dp
+    if (isHome) FilmBackdrop(heroArt.image, hero?.poster ?: "") else FilmBackdrop("", "", dim = 0.62f)
+
+    val body: @Composable (Modifier) -> Unit = { mod ->
+    Column(mod.statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(when (section) { "live" -> "Live TV"; "vod" -> "Films"; "series" -> "Séries"; "foot" -> "Foot"; else -> "" },
+                color = Color.White, fontSize = 30.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+            if (section == "vod" || section == "series") NeoIconBtn(Ic.Spark, "Découverte") { discover = true }
+            if (section != "foot" && !isHome) {
+                NeoIconBtn(Ic.Search, "Rechercher", tint = if (showSearch) Neo.Ink else Neo.Cyan, fill = if (showSearch) Neo.Cyan else Color(0xD90E1320)) { showSearch = !showSearch; if (!showSearch) search = "" }
+                NeoIconBtn(Ic.Sort, "Régler les catégories", tint = Neo.Ink, fill = Neo.Yellow) { showCatSettings = true }
             }
-            Spacer(Modifier.width(6.dp))
-            if (section == "vod" || section == "series") NavIcon("✨") { discover = true }
-            if (section != "foot" && section != "home") NavIcon("🔍") { showSearch = !showSearch; if (!showSearch) search = "" }
-            NavIcon("↻") { openSection(force = true) }
-            NavIcon("≡") { onManageSources() }
+            NeoIconBtn(Ic.Refresh, "Actualiser") { openSection(force = true) }
+            if (!wide) NeoIconBtn(Ic.Settings, "Réglages") { onManageSources() }
         }
         if (showSearch && section != "foot" && section != "home") {
             OutlinedTextField(
@@ -445,13 +481,8 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             )
             if (section == "vod" || section == "series") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val chip: @Composable (String, Boolean, () -> Unit) -> Unit = { lbl, sel, onC ->
-                        Text(lbl, color = if (sel) Color(0xFF05080F) else Color(0xFF22E5FF), fontSize = 12.sp,
-                            modifier = Modifier.padding(end = 6.dp).clip(RoundedCornerShape(12.dp))
-                                .background(if (sel) Color(0xFF22E5FF) else Color(0x2622E5FF)).clickable { onC() }.padding(horizontal = 12.dp, vertical = 5.dp))
-                    }
-                    chip("Titre", !searchByActor) { searchByActor = false }
-                    chip("Acteur", searchByActor) { searchByActor = true }
+                    NeoChip("Titre", !searchByActor) { searchByActor = false }
+                    NeoChip("Acteur", searchByActor) { searchByActor = true }
                     if (actorSearching) { Spacer(Modifier.width(6.dp)); CircularProgressIndicator(Modifier.size(12.dp), color = Color(0xFF22E5FF), strokeWidth = 2.dp) }
                     if (searchByActor && loadTmdbKey(ctx).isBlank())
                         Text("Clé TMDB requise (réglages)", color = Color(0xFFFF8A80), fontSize = 10.sp, modifier = Modifier.padding(start = 8.dp))
@@ -467,6 +498,16 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Color(0xFF22E5FF), trackColor = Color(0x2222E5FF))
         } else if (updSecs[curSec] == true) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Color(0x9922E5FF), trackColor = Color(0x1122E5FF))
+        }
+
+        if (isHome) {
+            HomeContent(hero, heroArt, fixedHero = wide && !short, short = short, state = homeScroll,
+                message = (secErrors["vod"] ?: secErrors["series"]),
+                trends = home.trends, reco = home.reco, resume = home.resume,
+                onFocusTrend = { t, c -> picked = heroOf(t, c) }, onTrend = { t, c -> if (c != null) onItem(c, null, listOf(c)) else picked = heroOf(t, null) },
+                onFocusReco = { g -> picked = heroOf(g) }, onReco = { g -> onItem(g[0], home.reco.map { it[0] }, g) },
+                onFocusResume = { r -> picked = heroOf(r) }, onResume = { r -> openPlayer(r.ch) })
+            return@Column
         }
 
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
@@ -486,71 +527,15 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         val movieKeys = remember(items) { items.asSequence().filter { it.url != null }.map { it.nk }.toHashSet() }
         val tvKeys = remember(items) { items.asSequence().filter { it.seriesId != null }.map { it.nk }.toHashSet() }
 
-        if (section == "home") {
-            val moviesL = items
-            val seriesL = memCache["series"] ?: emptyList()
-            val liveL = memCache["live"] ?: emptyList()
-            val tvHomeKeys = remember(seriesL) { seriesL.mapTo(HashSet()) { it.nk } }
-            val homeRecents = remember(recentsVer) {
-                listOf("vod", "series", "live", "home").flatMap { loadRecents(ctx, it) }.distinctBy { it.url }.mapNotNull { recentCh(it, sources) }
-            }
-            val recU = remember(homeRecents) { homeRecents.mapNotNull { it.url }.toSet() }
-            val byUrl = remember(moviesL) { moviesL.associateBy { it.url } }
-            val homeReco = remember(moviesL, recU, favCh, likedKeys, dislikedKeys) { recommend(moviesL, recU, favCh, likedKeys, dislikedKeys) }
-            // Uniquement les catégories visibles de chaque onglet, dans l'ordre réglé là-bas
-            fun rows(sec: String, l: List<Ch>): List<Pair<String, List<List<Ch>>>> {
-                val hid = loadHidden(ctx, sec); val fav = loadFavCats(ctx, sec)
-                val pos = loadCatOrder(ctx, sec).withIndex().associate { (i, c) -> c to i }
-                val m = l.filter { it.group.isNotEmpty() && it.group !in hid }.groupBy { it.group }
-                return m.keys.sortedWith(compareBy({ pos[it] ?: Int.MAX_VALUE }, { if (it in fav) 0 else 1 }, { it.lowercase() }))
-                    .map { c -> c to m[c]!!.take(80).groupBy { it.nk }.values.take(20).toList() }
-            }
-            val filmRows = remember(moviesL) { rows("vod", moviesL) }
-            val seriesRows = remember(seriesL) { rows("series", seriesL) }
-            val liveRows = remember(liveL) { rows("live", liveL) }
-            val today = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) }
-            val followCards = sortFollows(follows, today).mapNotNull { f ->
-                val i = sources.indexOfFirst { srcTag(it) == f.src && it.enabled }
-                if (i < 0) null else f to Ch(f.name, f.cover, "", null, seriesId = f.seriesId, srcIdx = i)
-            }
-            LazyColumn(Modifier.fillMaxSize(), state = homeScroll) {
-                item {
-                    Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) {
-                        Text("// MON LECTEUR", color = Color(0xFF22E5FF), fontSize = 11.sp, letterSpacing = 3.sp)
-                        Text("Accueil", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                        val err = secErrors["vod"] ?: secErrors["series"] ?: secErrors["live"]
-                        if (err != null) Text(err, color = Color(0xFFFF8A80), fontSize = 12.sp)
-                    }
-                }
-                item { Rail("Pour vous", homeReco, null) { g -> onItem(g[0], homeReco.map { it[0] }, g) } }
-                item { Rail("Continuer à regarder", homeRecents.map { listOf(byUrl[it.url] ?: it) }, null) { g -> openPlayer(g[0]) } }
-                if (followCards.isNotEmpty()) item {
-                    WideRail("Prochains épisodes", followCards.map { (f, c) ->
-                        val line = if (f.next.isNotEmpty()) "▶ " + f.next else "À jour"
-                        val date = when {
-                            f.nextDate.isNotEmpty() && f.nextDate >= today -> "Prochain : ${fmtDate(f.nextDate)}"
-                            f.status == "Ended" -> "Série terminée"
-                            else -> "Pas de date annoncée"
-                        }
-                        WideItem(f.name, line, date, f.cover, crop = true) { onItem(c) }
-                    })
-                }
-                item { TrendRail("🔥 Films tendance", trendMovies, { normKey(it.title) in movieKeys }) { openTrend(it, false) } }
-                if (seriesL.isNotEmpty()) item { TrendRail("🔥 Séries tendance", trendTv, { normKey(it.title) in tvHomeKeys }) { openTrend(it, true) } }
-                items(filmRows) { (cat, reps) ->
-                    Rail("Films · " + catLabel(cat), reps, onTitle = { pendingCat = cat; section = "vod" }) { g -> onItem(g[0], reps.map { it[0] }, g) }
-                }
-                items(seriesRows) { (cat, reps) ->
-                    Rail("Séries · " + catLabel(cat), reps, onTitle = { pendingCat = cat; section = "series" }) { g -> onItem(g[0], null, g) }
-                }
-                items(liveRows) { (cat, reps) ->
-                    val queue = reps.map { it[0] }
-                    WideRail("Live · " + catLabel(cat), reps.map { g ->
-                        WideItem(g[0].name, "", "", g[0].logo, crop = false) { openPlayer(g[0], queue, g.takeIf { it.size > 1 }) }
-                    }, onTitle = { pendingCat = cat; section = "live" })
-                }
-            }
-            return@Column
+        // Séries suivies, en tête de l'onglet Séries
+        val today = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) }
+        val followItems = if (section != "series") emptyList() else sortFollows(follows, today).mapNotNull { f ->
+            val i = sources.indexOfFirst { srcTag(it) == f.src && it.enabled }
+            if (i < 0) null else WideItem(f.name, if (f.next.isNotEmpty()) "À voir : " + f.next else "À jour", when {
+                f.nextDate.isNotEmpty() && f.nextDate >= today -> "Prochain : ${fmtDate(f.nextDate)}"
+                f.status == "Ended" -> "Série terminée"
+                else -> "Pas de date annoncée"
+            }, f.cover, crop = true) { onItem(Ch(f.name, f.cover, "", null, seriesId = f.seriesId, srcIdx = i)) }
         }
 
         val recents = remember(recentsVer, section) { loadRecents(ctx, section).mapNotNull { recentCh(it, sources) } }
@@ -584,51 +569,30 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             if (isVodSec) recommend(items, recents.mapNotNull { it.url }.toSet(), favCh, likedKeys, dislikedKeys) else emptyList()
         }
 
+        var showCatPick by remember(section) { mutableStateOf(false) }
+        // Téléphone : catégories en puces, liste complète au premier bouton
+        if (!wide) {
+            LazyRow(Modifier.fillMaxWidth().padding(bottom = 8.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                item { NeoChip("Catégories", false) { showCatPick = true } }
+                item { NeoChip("Toutes", selCat.isEmpty() && !showFavOnly) { selCat = ""; showFavOnly = false } }
+                item { NeoChip("Favoris", showFavOnly, Neo.Yellow) { showFavOnly = !showFavOnly } }
+                items(visibleCats) { g -> NeoChip(catLabel(g), selCat == g) { selCat = if (selCat == g) "" else g } }
+            }
+            if (sources.size > 1) LazyRow(Modifier.fillMaxWidth().padding(bottom = 8.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                item { NeoChip("Toutes les playlists", srcFilter == -1) { srcFilter = -1 } }
+                items(sources.indices.toList()) { i -> NeoChip(sources[i].name.ifEmpty { "Source ${i + 1}" }, srcFilter == i, srcColor(i)) { srcFilter = i; selCat = "" } }
+            }
+        }
         Row(Modifier.fillMaxSize()) {
-            // ----- Menu permanent à gauche : filtres + catégories + favoris -----
-            Column(
-                Modifier.width(158.dp).fillMaxHeight().background(Color(0xFF0A0E18)).padding(horizontal = 4.dp, vertical = 6.dp)
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (showFavOnly) "★ Favoris" else "☆ Favoris",
-                        color = if (showFavOnly) Color(0xFFF5A623) else Color(0xFF8B98A9), fontSize = 11.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showFavOnly = !showFavOnly }.padding(6.dp)
-                    )
-                    Text(
-                        "⚙", fontSize = 15.sp, color = Color(0xFFCAD4E0),
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showCatSettings = true }.padding(6.dp)
-                    )
+            // TV : catégories à gauche
+            if (wide) Column(Modifier.width(184.dp).fillMaxHeight().padding(start = 12.dp, end = 4.dp)) {
+                if (sources.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
+                    NeoChip("Toutes", srcFilter == -1) { srcFilter = -1; selCat = "" }
+                    sources.forEachIndexed { i, s -> NeoChip(s.name.ifEmpty { "Source ${i + 1}" }, srcFilter == i, srcColor(i)) { srcFilter = i; selCat = "" } }
                 }
-                if (sources.size > 1) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("PLAYLIST", color = Color(0xFF66738A), fontSize = 9.sp, modifier = Modifier.padding(start = 6.dp))
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp)) {
-                        val srcChip: @Composable (String, Int) -> Unit = { label, idx ->
-                            val sel = srcFilter == idx
-                            val col = if (idx < 0) Color(0xFF22E5FF) else srcColor(idx)
-                            Text(
-                                label, color = if (sel) Color.White else col, fontSize = 11.sp, maxLines = 1,
-                                modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(12.dp))
-                                    .background(if (sel) col else col.copy(alpha = 0.16f))
-                                    .clickable { srcFilter = idx; selCat = "" }.padding(horizontal = 9.dp, vertical = 5.dp)
-                            )
-                        }
-                        srcChip("Toutes", -1)
-                        sources.forEachIndexed { i, s -> srcChip(s.name.ifEmpty { "Source ${i + 1}" }, i) }
-                    }
-                }
-                Divider(color = Color(0x14FFFFFF))
                 LazyColumn(Modifier.weight(1f)) {
-                    item {
-                        Text(
-                            "Toutes", fontSize = 13.sp, maxLines = 1,
-                            color = if (selCat.isEmpty()) Color(0xFF22E5FF) else Color(0xFFE6EDF3),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).tvFocus(RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
-                                .background(if (selCat.isEmpty()) Color(0x3322E5FF) else Color.Transparent)
-                                .clickable { selCat = "" }.padding(horizontal = 8.dp, vertical = 10.dp)
-                        )
-                    }
+                    item { MenuLine("Toutes", selCat.isEmpty() && !showFavOnly) { selCat = ""; showFavOnly = false } }
+                    item { MenuLine("Favoris", showFavOnly, Ic.Heart) { showFavOnly = !showFavOnly } }
                     items(visibleCats) { g ->
                         CatRow(g, selCat == g, g in favCats,
                             onPick = { selCat = if (selCat == g) "" else g },
@@ -636,6 +600,17 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                     }
                 }
             }
+            if (showCatPick) AlertDialog(
+                onDismissRequest = { showCatPick = false }, confirmButton = { NeoButton("Fermer", style = 1) { showCatPick = false } },
+                title = { Text("Catégories", color = Color.White, fontWeight = FontWeight.Bold) },
+                text = {
+                    LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                        items(visibleCats) { g ->
+                            CatRow(g, selCat == g, g in favCats, onPick = { selCat = g; showCatPick = false },
+                                onFav = { favCats = if (g in favCats) favCats - g else favCats + g; saveFavCats(ctx, section, favCats) })
+                        }
+                    }
+                })
 
             // ----- Centre ----- (mémorisé : évite de refiltrer/regrouper à chaque image)
             val railsMode = (section == "vod" || section == "series") && selCat.isEmpty() && search.isEmpty() && !showFavOnly
@@ -663,13 +638,14 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                             visibleCats.mapNotNull { c -> byCat[c]?.let { chs -> c to chs.take(80).groupBy { it.nk }.values.toList() } }
                         }
                         LazyColumn(Modifier.fillMaxSize()) {
-                            item { Rail("▶ Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
-                            item { Rail("✨ Pour vous", recoGroups, null) { g -> onItem(g[0], recoGroups.map { it[0] }, g) } }
+                            if (followItems.isNotEmpty()) item { WideRail("Prochains épisodes", followItems) }
+                            item { Rail("Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
+                            item { Rail("Pour vous", recoGroups, null) { g -> onItem(g[0], recoGroups.map { it[0] }, g) } }
                             val tv = section == "series"
                             val trendList = if (tv) trendTv else trendMovies
                             val keySet = if (tv) tvKeys else movieKeys
                             if (trendList.isNotEmpty()) item {
-                                TrendRail("🔥 Tendances", trendList, { normKey(it.title) in keySet }) { openTrend(it, tv) }
+                                PosterRail("Tendances", trendList.map { Poster(it.title, it.poster, dimmed = normKey(it.title) !in keySet) }) { openTrend(trendList[it], tv) }
                             }
                             items(catReps) { (cat, creps) ->
                                 Rail(catLabel(cat), creps.take(20), onTitle = { selCat = cat }) { g -> onItem(g[0], creps.map { it[0] }, g) }
@@ -696,7 +672,6 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             AlertDialog(
                 onDismissRequest = { showCatSettings = false },
                 containerColor = Color(0xFF0E1320),
-                shape = RoundedCornerShape(22.dp),
                 confirmButton = { PillButton("Fermer", filled = true) { showCatSettings = false } },
                 title = { Text("Catégories visibles", color = Color.White) },
                 text = {
@@ -712,17 +687,17 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        PillButton("🇫🇷 Garder seulement les francophones", filled = true) {
+                        PillButton("Garder seulement les francophones", filled = true) {
                             hiddenCats = allCats.filter { !isFranco(it) }.toSet(); saveHidden(ctx, section, hiddenCats); selCat = ""
                             if (section == "vod" || section == "series") { dropCats(section, hiddenCats); reloadVisible(section) }
                         }
                         Spacer(Modifier.height(8.dp))
-                        PillButton("🔞 Masquer les catégories adultes") {
+                        PillButton("Masquer les catégories adultes") {
                             hiddenCats = hiddenCats + allCats.filter { isAdult(it) }; saveHidden(ctx, section, hiddenCats); selCat = ""
                             if (section == "vod" || section == "series") dropCats(section, hiddenCats)
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text("Coche = visible · ▲▼ pour réordonner", color = Color(0xFF66738A), fontSize = 11.sp)
+                        Text("Coche pour afficher, flèches pour changer l'ordre", color = Color(0xFF66738A), fontSize = 11.sp)
                         Spacer(Modifier.height(6.dp))
                         LazyColumn(Modifier.heightIn(max = 360.dp)) {
                             items(orderedAll) { g ->
@@ -730,7 +705,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(cutShape(12.dp))
                                         .background(if (visible) Color(0x2622E5FF) else Color(0x0DFFFFFF))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
@@ -748,10 +723,8 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                                         catLabel(g), color = if (visible) Color.White else Color(0xFF8B98A9), fontSize = 13.sp, maxLines = 2, lineHeight = 15.sp,
                                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
                                     )
-                                    Text("▲", color = Color(0xFF8B98A9), fontSize = 16.sp,
-                                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { moveCat(g, -1) }.padding(horizontal = 8.dp, vertical = 4.dp))
-                                    Text("▼", color = Color(0xFF8B98A9), fontSize = 16.sp,
-                                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { moveCat(g, 1) }.padding(horizontal = 8.dp, vertical = 4.dp))
+                                    Box(Modifier.tvFocus().clickable { moveCat(g, -1) }.padding(10.dp)) { NeoIcon(Ic.Up, 15.dp, Neo.Cyan) }
+                                    Box(Modifier.tvFocus().clickable { moveCat(g, 1) }.padding(10.dp)) { NeoIcon(Ic.Down, 15.dp, Neo.Cyan) }
                                 }
                             }
                         }
@@ -759,6 +732,30 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                 }
             )
         }
+    }
+    }
+    if (wide) Row(Modifier.fillMaxSize()) {
+        NeoRail(section, short, { section = it }, onManageSources)
+        body(Modifier.weight(1f).fillMaxHeight())
+    } else Column(Modifier.fillMaxSize()) {
+        body(Modifier.weight(1f).fillMaxWidth())
+        NeoBottomBar(section) { section = it }
+    }
+    }
+}
+
+private class HomeData(val trends: List<Pair<TrendItem, Ch?>> = emptyList(), val reco: List<List<Ch>> = emptyList(), val resume: List<Resume> = emptyList())
+
+// Avancement de lecture (1 à 99), 0 si inconnu, 100 si terminé
+fun percentOf(ctx: android.content.Context, ch: Ch): Int = ctx.iptvPrefs().getLong("pct_" + favKey(ch), 0L).toInt().coerceIn(0, 100)
+
+@Composable
+private fun MenuLine(label: String, selected: Boolean, ic: Ic? = null, onClick: () -> Unit) {
+    val shape = cutShape(12.dp)
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).tvFocus(shape).clip(shape).background(if (selected) Neo.Cyan else Color.Transparent)
+        .clickable { onClick() }.padding(horizontal = 10.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = if (selected) Neo.Ink else Neo.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (ic != null) NeoIcon(ic, 15.dp, if (selected) Neo.Ink else Neo.Yellow)
     }
 }
 

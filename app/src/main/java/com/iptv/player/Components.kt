@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -30,6 +31,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.ui.PlayerView
@@ -37,28 +39,29 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class WideItem(val title: String, val line: String, val sub: String, val image: String, val crop: Boolean, val onClick: () -> Unit)
-// Rangée de vignettes paysage : prochains épisodes, chaînes
+class WideItem(val title: String, val line: String, val sub: String, val image: String, val crop: Boolean,
+               val percent: Int = 0, val onFocus: () -> Unit = {}, val onClick: () -> Unit)
+// Rangée de vignettes paysage : reprises, prochains épisodes
 @Composable
 fun WideRail(title: String, list: List<WideItem>, onTitle: (() -> Unit)? = null) {
     if (list.isEmpty()) return
     RailTitle(title, onTitle)
-    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(list) { w ->
-            val width = if (w.crop) 210.dp else 130.dp
+            val shape = cutShape(16.dp)
             Box(
-                Modifier.width(width).padding(end = 10.dp).tvFocus(RoundedCornerShape(12.dp), grow = true).clickable { w.onClick() }
-                    .aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF141B2B))
+                Modifier.width(212.dp).aspectRatio(16f / 9f).onFocusChanged { if (it.isFocused) w.onFocus() }
+                    .tvFocus(shape, grow = true).clip(shape).background(Neo.Card).clickable { w.onClick() }
             ) {
                 if (w.image.isNotEmpty()) AsyncImage(model = w.image, contentDescription = null,
-                    contentScale = if (w.crop) ContentScale.Crop else ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(if (w.crop) 0.dp else 14.dp))
-                Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color(0xF207080F))))
-                Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 6.dp)) {
-                    Text(w.title, color = Color.White, fontSize = if (w.crop) 13.sp else 11.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
-                    if (w.line.isNotEmpty()) Text(w.line, color = Color(0xFF22E5FF), fontSize = 11.sp, maxLines = 1)
-                    if (w.sub.isNotEmpty()) Text(w.sub, color = Color(0xFFB9C2CE), fontSize = 10.sp, maxLines = 1)
+                    contentScale = if (w.crop) ContentScale.Crop else ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.3f to Color.Transparent, 1f to Color(0xF507080F))))
+                Column(Modifier.align(Alignment.BottomStart).padding(start = 11.dp, end = 20.dp, bottom = 12.dp)) {
+                    Text(w.title, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                    if (w.line.isNotEmpty()) Text(w.line, color = Neo.Cyan, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (w.sub.isNotEmpty()) Text(w.sub, color = Neo.Soft, fontSize = 11.sp, maxLines = 1)
                 }
+                if (w.percent in 1..99) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(w.percent / 100f).height(4.dp).background(Neo.Cyan))
             }
         }
     }
@@ -87,7 +90,7 @@ fun RatingRing(rating: String, modifier: Modifier = Modifier) {
 fun RatingBadge(rating: String, modifier: Modifier = Modifier) {
     val v = ratingNum(rating) ?: return
     Box(
-        modifier.background(Color(0xCC000000), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 2.dp)
+        modifier.background(Color(0xCC000000), cutShape(6.dp)).padding(horizontal = 5.dp, vertical = 2.dp)
     ) {
         Text("⭐ ${"%.1f".format(v)}", color = Color(0xFFF5C518), fontSize = 10.sp, maxLines = 1)
     }
@@ -95,7 +98,7 @@ fun RatingBadge(rating: String, modifier: Modifier = Modifier) {
 
 // Indicateur de focus pour la télécommande (Android TV) : liseré + léger agrandissement
 @Composable
-fun Modifier.tvFocus(shape: Shape = RoundedCornerShape(10.dp), grow: Boolean = false): Modifier {
+fun Modifier.tvFocus(shape: Shape = cutShape(10.dp), grow: Boolean = false): Modifier {
     var f by remember { mutableStateOf(false) }
     return this
         .onFocusChanged { f = it.isFocused }
@@ -111,54 +114,19 @@ val SRC_COLORS = listOf(
 fun srcColor(idx: Int): Color = SRC_COLORS[((idx % SRC_COLORS.size) + SRC_COLORS.size) % SRC_COLORS.size]
 
 @Composable
-fun SectionBtn(label: String, active: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick, shape = RoundedCornerShape(22.dp),
-        color = if (active) Color(0xFF22E5FF) else Color.Transparent,
-        modifier = Modifier.tvFocus(RoundedCornerShape(22.dp))
-    ) {
-        Text(
-            label, color = if (active) Color(0xFF05080F) else Color(0xFF8FA0B5), fontSize = 13.sp, maxLines = 1,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
-        )
-    }
-}
-
-@Composable
-fun NavIcon(icon: String, onClick: () -> Unit) {
-    Box(
-        Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF0E1320)).tvFocus(CircleShape).clickable { onClick() },
-        contentAlignment = Alignment.Center
-    ) { Text(icon, fontSize = 15.sp, color = Color.White) }
-}
-
-@Composable
-fun PillButton(label: String, filled: Boolean = false, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick, shape = RoundedCornerShape(22.dp),
-        color = if (filled) Color(0xFF22E5FF) else Color(0xFF141B2B)
-    ) {
-        Text(
-            label, color = if (filled) Color(0xFF05080F) else Color(0xFFCAD4E0), fontSize = 13.sp, maxLines = 1,
-            fontWeight = if (filled) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
-        )
-    }
-}
+fun PillButton(label: String, filled: Boolean = false, onClick: () -> Unit) = NeoButton(label, style = if (filled) 1 else 0, onClick = onClick)
 
 @Composable
 fun CatRow(name: String, selected: Boolean, fav: Boolean, onPick: () -> Unit, onFav: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Color(0x3322E5FF) else Color.Transparent)
+            .clip(cutShape(10.dp))
+            .background(if (selected) Neo.Cyan else Color.Transparent)
     ) {
-        Text(catLabel(name), color = if (selected) Color(0xFF22E5FF) else Color(0xFFE6EDF3), maxLines = 2, fontSize = 13.sp, lineHeight = 15.sp,
+        Text(catLabel(name), color = if (selected) Neo.Ink else Neo.Text, maxLines = 2, fontSize = 13.sp, lineHeight = 15.sp,
             modifier = Modifier.weight(1f).tvFocus().clickable { onPick() }.padding(horizontal = 8.dp, vertical = 9.dp))
-        Text(if (fav) "★" else "☆", color = if (fav) Color(0xFFF5A623) else Color(0xFF66738A),
-            fontSize = 15.sp, modifier = Modifier.tvFocus(CircleShape).clickable { onFav() }.padding(8.dp))
+        Box(Modifier.tvFocus().clickable { onFav() }.padding(9.dp)) { NeoIcon(if (fav) Ic.StarOn else Ic.Star, 15.dp, if (selected) Neo.Ink else if (fav) Neo.Yellow else Neo.Line) }
     }
 }
 
@@ -178,12 +146,12 @@ fun ChannelList(
             val ch = g[0]
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(14.dp)).tvFocus(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF0E1320)).clickable { onClick(g) }
+                    .clip(cutShape(14.dp)).tvFocus(cutShape(14.dp))
+                    .background(Color(0xD90E1320)).clickable { onClick(g) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF07080F)),
+                Box(Modifier.size(46.dp).clip(cutShape(10.dp)).background(Color(0xFF07080F)),
                     contentAlignment = Alignment.Center) {
                     if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(3.dp))
                     else Text("TV", color = Color(0xFF8B98A9), fontSize = 11.sp)
@@ -196,7 +164,7 @@ fun ChannelList(
                             g.distinctBy { it.srcIdx }.filter { it.sourceName.isNotBlank() }.take(2).forEach { v ->
                                 val col = srcColor(v.srcIdx)
                                 Box(
-                                    Modifier.padding(end = 5.dp, top = 2.dp).clip(RoundedCornerShape(6.dp))
+                                    Modifier.padding(end = 5.dp, top = 2.dp).clip(cutShape(6.dp))
                                         .background(col.copy(alpha = 0.22f)).padding(horizontal = 6.dp, vertical = 1.dp)
                                 ) { Text(v.sourceName, color = col, fontSize = 10.sp, maxLines = 1) }
                             }
@@ -209,11 +177,10 @@ fun ChannelList(
                 }
                 if (g.size > 1) QualityBadge(g.size)
                 if (ch.url != null) {
-                    Text(if (favKey(ch) in favUrls) "♥" else "♡",
-                        color = if (favKey(ch) in favUrls) Color(0xFFE53964) else Color(0xFF66738A),
-                        fontSize = 18.sp, modifier = Modifier.tvFocus(CircleShape).clickable { onFav(ch) }.padding(start = 8.dp, end = 4.dp))
+                    val on = favKey(ch) in favUrls
+                    Box(Modifier.padding(start = 6.dp).tvFocus().clickable { onFav(ch) }.padding(9.dp)) { NeoIcon(if (on) Ic.HeartOn else Ic.Heart, 19.dp, if (on) Neo.Pink else Neo.Line) }
                 }
-                if (ch.seriesId != null) Text("›", color = Color.Gray, fontSize = 18.sp)
+                if (ch.seriesId != null) NeoIcon(Ic.Right, 16.dp, Neo.Line)
             }
         }
     }
@@ -222,88 +189,64 @@ fun ChannelList(
 @Composable
 fun QualityBadge(n: Int) {
     Box(
-        Modifier.padding(start = 6.dp).background(Color(0xFF22E5FF), RoundedCornerShape(10.dp))
+        Modifier.padding(start = 6.dp).background(Color(0xFF22E5FF), cutShape(10.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp)
-    ) { Text("×$n", color = Color.White, fontSize = 11.sp) }
+    ) { Text("×$n", color = Neo.Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
 }
 
-// Rangée horizontale façon Netflix (une catégorie = une ligne qui défile)
 @Composable
 fun RailTitle(title: String, onTitle: (() -> Unit)?) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 2.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.width(3.dp).height(15.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF22E5FF)))
-        Spacer(Modifier.width(8.dp))
-        Text(title.uppercase(), color = Color.White, fontSize = 13.sp, maxLines = 1, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        if (onTitle != null) Text("TOUT ›", color = Color(0xFF22E5FF), fontSize = 11.sp, letterSpacing = 1.sp, modifier = Modifier.clickable { onTitle() })
+        Box(Modifier.width(18.dp).height(4.dp).background(Neo.Pink))
+        Spacer(Modifier.width(10.dp))
+        Text(title, color = Color.White, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (onTitle != null) Row(Modifier.tvFocus().clickable { onTitle() }.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Tout voir", color = Neo.Cyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(5.dp)); NeoIcon(Ic.Right, 11.dp, Neo.Cyan)
+        }
+    }
+}
+
+class Poster(val title: String, val image: String, val rating: String = "", val count: Int = 1, val dimmed: Boolean = false)
+
+@Composable
+fun PosterView(p: Poster, modifier: Modifier, onFocus: () -> Unit = {}, onClick: () -> Unit) {
+    val shape = cutShape(16.dp)
+    Box(
+        modifier.aspectRatio(2f / 3f).onFocusChanged { if (it.isFocused) onFocus() }
+            .tvFocus(shape, grow = true).clip(shape).background(Neo.Card).clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        if (p.image.isNotEmpty()) AsyncImage(model = p.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else NeoIcon(Ic.Film, 26.dp, Neo.Line)
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xF007080F))))
+        if (p.dimmed) Box(Modifier.matchParentSize().background(Color(0x9907080F)))
+        if (p.count > 1) Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { QualityBadge(p.count) }
+        RatingRing(p.rating, Modifier.align(Alignment.TopStart).padding(6.dp))
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 9.dp, end = 16.dp, bottom = 10.dp)) {
+            Text(p.title, color = Color.White, fontSize = 13.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+            if (p.dimmed) Text("Pas au catalogue", color = Neo.Soft, fontSize = 10.sp, maxLines = 1)
+        }
     }
 }
 
 @Composable
-fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: (List<Ch>) -> Unit) {
-    if (groups.isEmpty()) return
-    RailTitle(title, onTitle)
-    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
-        items(groups) { g -> PosterCard(g, 104.dp) { onItem(g) } }
-    }
-}
-
-// Rangée Tendances (TMDB) : affiches externes, matchées avec le catalogue
-@Composable
-fun TrendRail(title: String, list: List<TrendItem>, inCatalog: (TrendItem) -> Boolean, onClick: (TrendItem) -> Unit) {
+fun PosterRail(title: String, list: List<Poster>, onTitle: (() -> Unit)? = null, onFocus: (Int) -> Unit = {}, onClick: (Int) -> Unit) {
     if (list.isEmpty()) return
-    Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.width(3.dp).height(15.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFFF3D8B)))
-        Spacer(Modifier.width(8.dp))
-        Text(title.uppercase(), color = Color.White, fontSize = 13.sp, maxLines = 1, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold)
-    }
-    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
-        items(list) { t ->
-            val has = inCatalog(t)
-            Column(Modifier.width(104.dp).padding(end = 10.dp).tvFocus(RoundedCornerShape(12.dp), grow = true).clickable { onClick(t) }) {
-                Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF141B2B)), contentAlignment = Alignment.Center) {
-                    if (t.poster.isNotEmpty()) AsyncImage(model = t.poster, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Text(t.title, color = Color.White, fontSize = 11.sp, maxLines = 3, modifier = Modifier.padding(6.dp))
-                    if (!has) {
-                        Box(Modifier.fillMaxSize().background(Color(0x99000000)))
-                        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC000000)).padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
-                            Text("Pas au catalogue", color = Color(0xFFB9C2CE), fontSize = 9.sp, maxLines = 1)
-                        }
-                    }
-                }
-                Text(t.title, color = Color.White, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
-                if (t.year.isNotBlank()) Text(t.year, color = Color(0xFF8B98A9), fontSize = 10.sp)
-            }
-        }
+    RailTitle(title, onTitle)
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        itemsIndexed(list) { i, p -> PosterView(p, Modifier.width(116.dp), { onFocus(i) }) { onClick(i) } }
     }
 }
 
-// Affiche cyberpunk : dégradé sombre + badges
+fun posterOf(g: List<Ch>) = Poster(g[0].name, g[0].logo, g[0].rating, g.size)
+
 @Composable
-fun PosterCard(g: List<Ch>, width: Dp, onClick: () -> Unit) {
-    val ch = g[0]
-    Column(Modifier.width(width).padding(end = 10.dp).tvFocus(RoundedCornerShape(12.dp), grow = true).clickable { onClick() }) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF141B2B)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            else Text("▶", color = Color(0xFF22E5FF), fontSize = 18.sp)
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xE607080F))))
-            if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(5.dp)) { QualityBadge(g.size) }
-            RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(5.dp))
-            Text(
-                ch.name, color = Color.White, fontSize = 11.sp, maxLines = 2,
-                modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 7.dp, vertical = 6.dp)
-            )
-        }
-    }
-}
+fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: (List<Ch>) -> Unit) =
+    PosterRail(title, groups.map { posterOf(it) }, onTitle) { onItem(groups[it]) }
 
 // Aperçu d'une chaîne Live dans un cadre (avec EPG) ; clic = plein écran
 @Composable
@@ -318,14 +261,14 @@ fun LivePreview(ch: Ch, epgReady: Int, urlFor: (Ch) -> String? = { it.url }, onF
     val now = remember(ch.epgId, ch.srcIdx, epgReady) { EpgStore.nowNext(ch.srcIdx, ch.epgId) }
     Column(Modifier.fillMaxWidth().background(Color(0xFF07080F)).padding(8.dp)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black).clickable { onFullscreen() }
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(cutShape(10.dp)).background(Color.Black).clickable { onFullscreen() }
         ) {
             AndroidView(
                 factory = { PlayerView(it).apply { this.player = player; useController = false } },
                 modifier = Modifier.fillMaxSize()
             )
-            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                Text("⛶ Plein écran", color = Color.White, fontSize = 10.sp)
+            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(cutShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) { NeoIcon(Ic.Expand, 11.dp, Color.White); Spacer(Modifier.width(5.dp)); Text("Plein écran", color = Color.White, fontSize = 11.sp) }
             }
         }
         Text(ch.name, color = Color.White, fontSize = 15.sp, maxLines = 1, modifier = Modifier.padding(top = 6.dp))
@@ -343,27 +286,7 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(8.dp)
     ) {
-        items(groups.take(3000)) { g ->
-            val ch = g[0]
-            Column(Modifier.padding(6.dp).tvFocus(RoundedCornerShape(12.dp), grow = true).clickable { onClick(g) }) {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF141B2B)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (ch.logo.isNotEmpty()) AsyncImage(
-                        model = ch.logo, contentDescription = ch.name, contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    ) else Text("▶", color = Color(0xFF22E5FF), fontSize = 18.sp)
-                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xE607080F))))
-                    if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(5.dp)) { QualityBadge(g.size) }
-                    RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(5.dp))
-                    Text(
-                        ch.name, color = Color.White, fontSize = 11.sp, maxLines = 2,
-                        modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 7.dp, vertical = 6.dp)
-                    )
-                }
-            }
-        }
+        items(groups.take(3000)) { g -> PosterView(posterOf(g), Modifier.padding(6.dp).fillMaxWidth()) { onClick(g) } }
     }
 }
 

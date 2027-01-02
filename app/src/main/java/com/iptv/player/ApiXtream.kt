@@ -46,11 +46,9 @@ object Api {
     private fun cacheName(cfg: Cfg, tag: String) =
         "xt_" + srcTag(cfg) + "_" + tag.hashCode() + ".json"
     // Récupère une réponse de l'API, depuis le cache disque si récent (sauf refresh)
-    private fun api(ctx: Context, cfg: Cfg, action: String, extra: String = "", refresh: Boolean, maxAge: Long = MAX_AGE_MS): String {
+    private fun api(ctx: Context, cfg: Cfg, action: String, extra: String = "", mode: Load, maxAge: Long = MAX_AGE_MS): String {
         val f = File(ctx.catalogDir(), cacheName(cfg, action + extra))
-        if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < maxAge) {
-            try { return f.readText() } catch (_: Exception) {}
-        }
+        DiskCache.read(f, mode, maxAge)?.let { return it }
         val data = try {
             val d = httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=$action$extra")
             if (!d.trimStart().startsWith("[")) throw ApiException("Identifiant refusé, ou abonnement expiré.")
@@ -60,17 +58,17 @@ object Api {
             if (f.exists()) try { return f.readText() } catch (_: Exception) {}
             throw e
         }
-        try { f.writeText(data) } catch (_: Exception) {}
+        DiskCache.write(f, data)
         return data
     }
 
-    fun loadLive(ctx: Context, cfg: Cfg, refresh: Boolean): Pair<List<Cat>, List<Ch>> {
+    fun loadLive(ctx: Context, cfg: Cfg, mode: Load): Pair<List<Cat>, List<Ch>> {
         val cm = HashMap<String, String>()
-        val cats = JSONArray(api(ctx, cfg, "get_live_categories", refresh = refresh))
+        val cats = JSONArray(api(ctx, cfg, "get_live_categories", mode = mode))
         for (i in 0 until cats.length()) {
             val o = cats.getJSONObject(i); cm[o.optString("category_id")] = o.optString("category_name")
         }
-        val arr = JSONArray(api(ctx, cfg, "get_live_streams", refresh = refresh, maxAge = CONTENT_TTL))
+        val arr = JSONArray(api(ctx, cfg, "get_live_streams", mode = mode, maxAge = CONTENT_TTL))
         val list = ArrayList<Ch>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i); val id = o.optString("stream_id")
@@ -81,44 +79,10 @@ object Api {
         }
         return cats(cm) to list
     }
-    fun loadVod(ctx: Context, cfg: Cfg, refresh: Boolean): Pair<List<Cat>, List<Ch>> {
-        val cm = HashMap<String, String>()
-        val cats = JSONArray(api(ctx, cfg, "get_vod_categories", refresh = refresh))
-        for (i in 0 until cats.length()) {
-            val o = cats.getJSONObject(i); cm[o.optString("category_id")] = o.optString("category_name")
-        }
-        val arr = JSONArray(api(ctx, cfg, "get_vod_streams", refresh = refresh))
-        val list = ArrayList<Ch>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i); val id = o.optString("stream_id")
-            val cont = o.optString("container_extension", "mp4")
-            list.add(Ch(o.optString("name"), o.optString("stream_icon"),
-                cm[o.optString("category_id")] ?: "Autres",
-                "${cfg.host}/movie/${enc(cfg.user)}/${enc(cfg.pass)}/$id.$cont", streamId = id,
-                rating = o.optString("rating", "")))
-        }
-        return cats(cm) to list
-    }
-    fun loadSeries(ctx: Context, cfg: Cfg, refresh: Boolean): Pair<List<Cat>, List<Ch>> {
-        val cm = HashMap<String, String>()
-        val cats = JSONArray(api(ctx, cfg, "get_series_categories", refresh = refresh))
-        for (i in 0 until cats.length()) {
-            val o = cats.getJSONObject(i); cm[o.optString("category_id")] = o.optString("category_name")
-        }
-        val arr = JSONArray(api(ctx, cfg, "get_series", refresh = refresh))
-        val list = ArrayList<Ch>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            list.add(Ch(o.optString("name"), o.optString("cover"),
-                cm[o.optString("category_id")] ?: "Autres", null, o.optString("series_id"),
-                rating = o.optString("rating", "")))
-        }
-        return cats(cm) to list
-    }
     // Chargement paresseux : la liste des catégories, sans charger les titres
-    fun categoryList(ctx: Context, cfg: Cfg, section: String, refresh: Boolean): List<Cat> {
+    fun categoryList(ctx: Context, cfg: Cfg, section: String, mode: Load): List<Cat> {
         val action = if (section == "series") "get_series_categories" else "get_vod_categories"
-        val arr = JSONArray(api(ctx, cfg, action, refresh = refresh))
+        val arr = JSONArray(api(ctx, cfg, action, mode = mode))
         val out = ArrayList<Cat>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -128,10 +92,10 @@ object Api {
         return out.sortedBy { it.name.lowercase() }
     }
     // Les titres d'une seule catégorie (à la demande)
-    fun streamsFor(ctx: Context, cfg: Cfg, section: String, cat: Cat, refresh: Boolean): List<Ch> {
+    fun streamsFor(ctx: Context, cfg: Cfg, section: String, cat: Cat, mode: Load): List<Ch> {
         val action = if (section == "series") "get_series" else "get_vod_streams"
         val extra = "&category_id=" + enc(cat.id)
-        val arr = JSONArray(api(ctx, cfg, action, extra, refresh, CONTENT_TTL))
+        val arr = JSONArray(api(ctx, cfg, action, extra, mode, CONTENT_TTL))
         val list = ArrayList<Ch>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -183,12 +147,12 @@ object Api {
     // Préchargement à l'ajout : tout le catalogue, catégorie par catégorie, mis en cache disque
     fun prefetchAll(ctx: Context, cfg: Cfg, onProgress: (String) -> Unit = {}) {
         onProgress("Chaînes…")
-        try { loadLive(ctx, cfg, refresh = true) } catch (_: Exception) {}
+        try { loadLive(ctx, cfg, mode = Load.FORCE) } catch (_: Exception) {}
         for ((label, sec) in listOf("Films" to "vod", "Séries" to "series")) {
-            val cats = try { categoryList(ctx, cfg, sec, refresh = true) } catch (_: Exception) { emptyList() }
+            val cats = try { categoryList(ctx, cfg, sec, mode = Load.FORCE) } catch (_: Exception) { emptyList() }
             cats.forEachIndexed { i, cat ->
                 onProgress("$label ${i + 1}/${cats.size}")
-                try { streamsFor(ctx, cfg, sec, cat, refresh = true) } catch (_: Exception) {}
+                try { streamsFor(ctx, cfg, sec, cat, mode = Load.FORCE) } catch (_: Exception) {}
             }
         }
     }

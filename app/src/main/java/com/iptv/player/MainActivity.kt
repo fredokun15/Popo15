@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
 fun App() {
     val ctx = LocalContextSafe()
     var sources by remember { mutableStateOf(loadSources(ctx)) }
+    var reloadKey by remember { mutableStateOf(0) }
     var screen by remember { mutableStateOf(if (sources.isEmpty()) "setup" else "main") }
     when (screen) {
         "setup" -> SetupScreen(
@@ -143,9 +144,22 @@ fun App() {
                 ns[idx] = ns[idx].copy(name = newName)
                 saveSources(ctx, ns); sources = ns
             },
+            onToggle = { idx ->
+                val ns = sources.toMutableList()
+                ns[idx] = ns[idx].copy(enabled = !ns[idx].enabled)
+                saveSources(ctx, ns); sources = ns; reloadKey++
+            },
+            onReload = { idx ->
+                clearSourceCache(ctx, sources[idx]); reloadKey++
+            },
+            onEdit = { idx, newCfg ->
+                val ns = sources.toMutableList(); ns[idx] = newCfg
+                saveSources(ctx, ns); sources = ns
+                clearSourceCache(ctx, newCfg); reloadKey++
+            },
             onBack = { screen = "main" }
         )
-        else -> MainScreen(sources) { screen = "sources" }
+        else -> MainScreen(sources, reloadKey) { screen = "sources" }
     }
 }
 
@@ -249,10 +263,11 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
 }
 
 @Composable
-fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onRename: (Int, String) -> Unit, onBack: () -> Unit) {
+fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onRename: (Int, String) -> Unit, onToggle: (Int) -> Unit, onReload: (Int) -> Unit, onEdit: (Int, Cfg) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContextSafe()
     var renameIdx by remember { mutableStateOf(-1) }
     var renameText by remember { mutableStateOf("") }
+    var editIdx by remember { mutableStateOf(-1) }
     var tmdbKey by remember { mutableStateOf(loadTmdbKey(ctx)) }
     Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding().padding(16.dp)) {
         TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF22E5FF)) }
@@ -261,21 +276,30 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
         LazyColumn(Modifier.weight(1f)) {
             items(sources.size) { idx ->
                 val s = sources[idx]
-                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(12.dp).clip(CircleShape).background(srcColor(idx)))
-                            Spacer(Modifier.width(8.dp))
-                            Text(s.name.ifEmpty { "Source ${idx + 1}" }, color = Color.White, fontSize = 16.sp)
-                            Spacer(Modifier.width(8.dp))
-                            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x1AFFFFFF)).padding(horizontal = 6.dp, vertical = 1.dp)) {
-                                Text(if (s.kind == "stalker") "Stalker" else "Xtream", color = Color(0xFF9DB7FF), fontSize = 10.sp)
+                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(12.dp).clip(CircleShape).background(if (s.enabled) srcColor(idx) else Color(0xFF3A4252)))
+                        Spacer(Modifier.width(8.dp))
+                        Text(s.name.ifEmpty { "Source ${idx + 1}" }, color = if (s.enabled) Color.White else Color(0xFF6B7688), fontSize = 16.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x1AFFFFFF)).padding(horizontal = 6.dp, vertical = 1.dp)) {
+                            Text(if (s.kind == "stalker") "Stalker" else "Xtream", color = Color(0xFF9DB7FF), fontSize = 10.sp)
+                        }
+                        if (!s.enabled) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x33FF8A80)).padding(horizontal = 6.dp, vertical = 1.dp)) {
+                                Text("Désactivée", color = Color(0xFFFF8A80), fontSize = 10.sp)
                             }
                         }
-                        Text(s.host, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1)
                     }
-                    TextButton(onClick = { renameIdx = idx; renameText = s.name }) { Text("Renommer", color = Color(0xFF22E5FF)) }
-                    TextButton(onClick = { onDelete(idx) }) { Text("Supprimer", color = Color(0xFFF85149)) }
+                    Text(s.host, color = Color(0xFF8B98A9), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 20.dp))
+                    Row(Modifier.padding(start = 16.dp, top = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(onClick = { editIdx = idx }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Éditer", color = Color(0xFF22E5FF), fontSize = 13.sp) }
+                        TextButton(onClick = { renameIdx = idx; renameText = s.name }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Renommer", color = Color(0xFF22E5FF), fontSize = 13.sp) }
+                        TextButton(onClick = { onToggle(idx) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (s.enabled) "Désactiver" else "Réactiver", color = Color(0xFFF5F547), fontSize = 13.sp) }
+                        TextButton(onClick = { onReload(idx) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Recharger", color = Color(0xFF21D07A), fontSize = 13.sp) }
+                        TextButton(onClick = { onDelete(idx) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Supprimer", color = Color(0xFFF85149), fontSize = 13.sp) }
+                    }
                 }
                 Divider(color = Color(0x11FFFFFF))
             }
@@ -306,13 +330,49 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
             dismissButton = { PillButton("Annuler") { renameIdx = -1 } }
         )
     }
+    if (editIdx >= 0 && editIdx < sources.size) {
+        val s = sources[editIdx]
+        var eHost by remember(editIdx) { mutableStateOf(s.host) }
+        var eUser by remember(editIdx) { mutableStateOf(s.user) }
+        var ePass by remember(editIdx) { mutableStateOf(s.pass) }
+        var eMac by remember(editIdx) { mutableStateOf(s.mac) }
+        var eName by remember(editIdx) { mutableStateOf(s.name) }
+        AlertDialog(
+            onDismissRequest = { editIdx = -1 },
+            containerColor = Color(0xFF0E1320),
+            title = { Text("Éditer la playlist", color = Color.White) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(eName, { eName = it }, singleLine = true, label = { Text("Nom") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(eHost, { eHost = it }, singleLine = true, label = { Text(if (s.kind == "stalker") "URL du portail" else "Hôte") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    if (s.kind == "stalker") {
+                        OutlinedTextField(eMac, { eMac = it }, singleLine = true, label = { Text("Adresse MAC") }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        OutlinedTextField(eUser, { eUser = it }, singleLine = true, label = { Text("Nom d'utilisateur") }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(ePass, { ePass = it }, singleLine = true, label = { Text("Mot de passe") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    }
+                    Text("Enregistrer recharge cette playlist.", color = Color(0xFF66738A), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+            },
+            confirmButton = {
+                PillButton("Enregistrer", filled = true) {
+                    onEdit(editIdx, s.copy(host = eHost.trim().trimEnd('/'), user = eUser.trim(), pass = ePass.trim(), mac = eMac.trim().uppercase(), name = eName.trim()))
+                    editIdx = -1
+                }
+            },
+            dismissButton = { PillButton("Annuler") { editIdx = -1 } }
+        )
+    }
 }
 
 @Composable
-fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
+fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) {
     val ctx = LocalContextSafe()
     val scope = rememberCoroutineScope()
-    val memCache = remember { mutableStateMapOf<String, List<Ch>>() }
+    val memCache = remember(reloadKey) { mutableStateMapOf<String, List<Ch>>() }   // vidé quand une playlist change
     var section by remember { mutableStateOf("home") }
     var items by remember { mutableStateOf(listOf<Ch>()) }
     var selCat by remember { mutableStateOf("") }
@@ -396,6 +456,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             fun clearLoad() { if (!shown) { loading = false; shown = true } }
             val jobs = sources.mapIndexed { idx, src ->
                 launch {
+                    if (!src.enabled) { res[idx] = emptyList(); clearLoad(); return@launch }   // playlist désactivée : ignorée
                     val sname = src.name.ifEmpty { "Source ${idx + 1}" }
                     fun tag(l: List<Ch>) = l.map { it.copy(srcIdx = idx, sourceName = sname) }
                     if (dataSec == "vod" || dataSec == "series") {
@@ -547,7 +608,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         } else { actorTitles = emptySet(); actorSearching = false }
     }
     var pendingCat by remember { mutableStateOf("") }
-    LaunchedEffect(section) { loadSection(section); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
+    LaunchedEffect(section, reloadKey) { loadSection(section); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
     LaunchedEffect(selCat, section) {
         if (selCat.isNotEmpty() && (section == "vod" || section == "series")) loadOneCat(selCat)
     }

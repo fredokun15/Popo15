@@ -14,7 +14,8 @@ import java.security.MessageDigest
 data class Cfg(
     val host: String, val user: String, val pass: String, val ext: String, val name: String = "",
     val kind: String = "xtream",   // "xtream" ou "stalker"
-    val mac: String = ""           // adresse MAC pour Stalker Portal
+    val mac: String = "",          // adresse MAC pour Stalker Portal
+    val enabled: Boolean = true    // playlist activée/désactivée
 )
 data class Cat(val id: String, val name: String)
 data class Ch(
@@ -66,6 +67,19 @@ data class SeriesData(
     val seasons: List<String>, val episodesBySeason: Map<String, List<Ch>>
 )
 
+// Identifiant stable d'une playlist (pour nommer/vider son cache indépendamment)
+fun srcTag(cfg: Cfg): String = (cfg.host + "|" + (if (cfg.kind == "stalker") cfg.mac else cfg.user)).hashCode().toString()
+// Vide le cache disque d'UNE seule playlist (pour la recharger indépendamment)
+fun clearSourceCache(c: Context, cfg: Cfg) {
+    val tag = srcTag(cfg)
+    try {
+        c.catalogDir().listFiles()?.forEach { f ->
+            val n = f.name
+            if (n.startsWith("xt_${tag}_") || n.startsWith("stk_${tag}_") || n == "epg_$tag.xml") f.delete()
+        }
+    } catch (_: Exception) {}
+}
+
 /* ---------------- Préférences (liste de sources) ---------------- */
 fun saveSources(c: Context, list: List<Cfg>) {
     val arr = JSONArray()
@@ -73,7 +87,7 @@ fun saveSources(c: Context, list: List<Cfg>) {
         arr.put(org.json.JSONObject()
             .put("host", it.host).put("user", it.user).put("pass", it.pass)
             .put("ext", it.ext).put("name", it.name)
-            .put("kind", it.kind).put("mac", it.mac))
+            .put("kind", it.kind).put("mac", it.mac).put("enabled", it.enabled))
     }
     c.iptvPrefs().edit().putString("sources", arr.toString()).apply()
 }
@@ -159,7 +173,7 @@ fun loadSources(c: Context): List<Cfg> {
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             out.add(Cfg(o.optString("host"), o.optString("user"), o.optString("pass"), o.optString("ext", "m3u8"), o.optString("name"),
-                o.optString("kind", "xtream"), o.optString("mac")))
+                o.optString("kind", "xtream"), o.optString("mac"), o.optBoolean("enabled", true)))
         }
         out
     } catch (e: Exception) { emptyList() }

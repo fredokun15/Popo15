@@ -44,7 +44,7 @@ object Api {
         }
     }
     private fun cacheName(cfg: Cfg, tag: String) =
-        "xt_" + (cfg.host + "|" + cfg.user + "|" + tag).hashCode() + ".json"
+        "xt_" + srcTag(cfg) + "_" + tag.hashCode() + ".json"
     // Récupère une réponse de l'API, depuis le cache disque si récent (sauf refresh)
     private fun api(ctx: Context, cfg: Cfg, action: String, extra: String = "", refresh: Boolean, maxAge: Long = MAX_AGE_MS): String {
         val f = File(ctx.catalogDir(), cacheName(cfg, action + extra))

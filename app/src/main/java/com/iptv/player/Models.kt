@@ -112,6 +112,18 @@ fun loadFavCh(c: Context): Set<String> {
     val s = c.iptvPrefs().getString("favch", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }.toSet()
 }
+// Goûts pour la découverte : films aimés / pas pour moi (clé stable par contenu)
+fun tasteKey(ch: Ch): String = ch.streamId?.takeIf { it.isNotBlank() } ?: normKey(ch.name)
+fun loadTastes(c: Context): Pair<Set<String>, Set<String>> {
+    val p = c.iptvPrefs()
+    fun set(k: String) = (p.getString(k, "") ?: "").split("\n").filter { it.isNotBlank() }.toSet()
+    return set("taste_like") to set("taste_dislike")
+}
+fun saveTastes(c: Context, liked: Set<String>, disliked: Set<String>) {
+    c.iptvPrefs().edit()
+        .putString("taste_like", liked.joinToString("\n"))
+        .putString("taste_dislike", disliked.joinToString("\n")).apply()
+}
 // Lus récemment, par section : liste de "url\tnom", plus récent en tête
 fun pushRecent(c: Context, section: String, url: String, name: String) {
     val cur = loadRecents(c, section).filter { it.first != url }

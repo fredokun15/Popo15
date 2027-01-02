@@ -313,6 +313,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
     var catOrder by remember(section) { mutableStateOf(loadCatOrder(ctx, section)) }
     var favCh by remember { mutableStateOf(loadFavCh(ctx)) }
+    val initTastes = remember { loadTastes(ctx) }
+    var likedKeys by remember { mutableStateOf(initTastes.first) }
+    var dislikedKeys by remember { mutableStateOf(initTastes.second) }
+    var discover by remember { mutableStateOf(false) }
+    var catalogLoading by remember { mutableStateOf(false) }
     var qualityList by remember { mutableStateOf<List<Ch>?>(null) }
     var vodGroup by remember { mutableStateOf<List<Ch>?>(null) }
     var showFavOnly by remember { mutableStateOf(false) }
@@ -342,10 +347,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         if (forceRefresh && sources.any { it.kind == "stalker" }) Stalker.clearCache(ctx)
         val dataSec = if (sec == "home") "vod" else sec   // Accueil s'appuie sur les films (cache partagé)
         val cached = memCache[dataSec]
-        if (cached != null && !forceRefresh) { items = cached; loading = false; return }
+        if (cached != null && !forceRefresh) { items = cached; loading = false; catalogLoading = false; return }
         loadGen++
         val gen = loadGen
         loading = true
+        catalogLoading = true
         items = emptyList()
         // Catégories masquées de cette section : on ne les charge pas en mémoire (elles restent sur le disque)
         val hidden = if (dataSec == "vod" || dataSec == "series") loadHidden(ctx, dataSec) else emptySet()
@@ -405,6 +411,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             jobs.forEach { it.join() }
             if (gen == loadGen) {
                 loading = false
+                catalogLoading = false
                 val built = rebuild()
                 if (built.isEmpty() && errors.isNotEmpty()) loadError = errors.distinct().joinToString(" · ")
                 memCache[dataSec] = built
@@ -525,6 +532,24 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         Box(Modifier.fillMaxSize().background(Color(0xFF07080F)), Alignment.Center) { CircularProgressIndicator() }
         return
     }
+    if (discover) {
+        val candidates = remember(items, likedKeys, dislikedKeys) {
+            items.filter { it.url != null && it.group.isNotEmpty() && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys }
+                .groupBy { normKey(it.name) }.map { it.value[0] }.shuffled()
+        }
+        DiscoverScreen(
+            candidates,
+            onVerdict = { ch, v ->
+                val k = tasteKey(ch)
+                if (v > 0) { likedKeys = likedKeys + k; dislikedKeys = dislikedKeys - k }
+                else { dislikedKeys = dislikedKeys + k; likedKeys = likedKeys - k }
+                saveTastes(ctx, likedKeys, dislikedKeys)
+            },
+            onOpen = { c -> discover = false; onItem(c, null, listOf(c)) },
+            onBack = { discover = false }
+        )
+        return
+    }
 
     Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().background(Color(0xFF07080F)).padding(horizontal = 8.dp, vertical = 8.dp),
@@ -542,6 +567,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 SectionBtn("⚽ Foot", section == "foot") { section = "foot" }
             }
             Spacer(Modifier.width(6.dp))
+            if (section == "vod") NavIcon("✨") { discover = true }
             if (section != "foot" && section != "home") NavIcon("🔍") { showSearch = !showSearch; if (!showSearch) search = "" }
             NavIcon("↻") { loadSection(section, forceRefresh = true) }
             NavIcon("≡") { onManageSources() }
@@ -551,6 +577,14 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             label = { Text(if (selCat.isEmpty()) "Rechercher…" else "Rechercher dans ${catLabel(selCat)}…") },
             singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
         )
+        if (catalogLoading) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(12.dp), color = Color(0xFF22E5FF), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Mise à jour du catalogue…", color = Color(0xFF22E5FF), fontSize = 11.sp)
+            }
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Color(0xFF22E5FF), trackColor = Color(0x2222E5FF))
+        }
 
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
 
@@ -635,8 +669,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         val onFavCh: (Ch) -> Unit = { c ->
             if (c.url != null) { favCh = if (c.url in favCh) favCh - c.url else favCh + c.url; saveFavCh(ctx, favCh) }
         }
-        // Recommandations (VOD) : favoris + historique, 100% sur l'appareil
-        val recoGroups = remember(items, recents, favCh, section) {
+        // Recommandations (VOD) : goûts notés + favoris + historique, 100% sur l'appareil
+        val recoGroups = remember(items, recents, favCh, section, likedKeys, dislikedKeys) {
             if (section != "vod" || items.isEmpty()) emptyList()
             else {
                 val recUrls = recents.map { it.first }.toSet()
@@ -644,15 +678,22 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 items.forEach { ch ->
                     val u = ch.url
                     if (ch.group.isNotEmpty() && u != null) {
+                        val k = tasteKey(ch)
+                        if (k in likedKeys) score[ch.group] = (score[ch.group] ?: 0) + 4
+                        if (k in dislikedKeys) score[ch.group] = (score[ch.group] ?: 0) - 2
                         if (u in favCh) score[ch.group] = (score[ch.group] ?: 0) + 3
                         if (u in recUrls) score[ch.group] = (score[ch.group] ?: 0) + 1
                     }
                 }
-                if (score.isEmpty()) emptyList()
+                val liked = score.filterValues { it > 0 }
+                if (liked.isEmpty()) emptyList()
                 else items.asSequence()
-                    .filter { it.group in score && (it.url == null || (it.url !in recUrls && it.url !in favCh)) }
+                    .filter {
+                        it.group in liked && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys &&
+                            (it.url == null || (it.url !in recUrls && it.url !in favCh))
+                    }
                     .groupBy { normKey(it.name) }.values
-                    .sortedByDescending { score[it[0].group] ?: 0 }.take(18).toList()
+                    .sortedByDescending { liked[it[0].group] ?: 0 }.take(18).toList()
             }
         }
 
@@ -1572,6 +1613,14 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     val sub = epg?.first
                     if (!sub.isNullOrBlank()) Text(sub, color = Color(0xFFB9C2CE), fontSize = 13.sp, maxLines = 1)
                 }
+                // Résolution / qualité, en haut à droite, en transparence
+                val _tick = posMs
+                val vs = player.videoSize
+                resShort(vs.width, vs.height)?.let { r ->
+                    Box(
+                        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x66000000)).padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) { Text(r, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
                 if (curCh.url != null)
                     Text(
                         if (favTop) "♥" else "♡", color = if (favTop) Color(0xFFE53964) else Color.White, fontSize = 22.sp,
@@ -1803,6 +1852,72 @@ fun isFranco(name: String): Boolean {
     val words = listOf("FRANCE", "FRANCAIS", "FRENCH", "BELGIQUE", "BELGE", "SUISSE", "QUEBEC")
     if (words.any { n.contains(it) }) return true
     return Regex("(^|[^A-Z])(FR|VF|VFF|VFQ|QC)([^A-Z]|$)").containsMatchIn(n)
+}
+
+// Résolution courte pour les badges (top-droite du lecteur, panneau infos)
+fun resShort(w: Int, h: Int): String? = if (h <= 0) null else when {
+    h >= 2160 -> "4K"; h >= 1080 -> "1080p"; h >= 720 -> "720p"; h >= 1 -> "${h}p"; else -> null
+}
+
+@Composable
+fun RowScope.DiscoverBtn(icon: String, label: String, col: Color, onClick: () -> Unit) {
+    Column(
+        Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(col.copy(alpha = 0.18f))
+            .tvFocus(RoundedCornerShape(14.dp)).clickable { onClick() }.padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(icon, fontSize = 22.sp)
+        Spacer(Modifier.height(3.dp))
+        Text(label, color = Color.White, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+// Découverte : note des films (aimé / pas pour moi / pas vu) pour affiner les recommandations
+@Composable
+fun DiscoverScreen(candidates: List<Ch>, onVerdict: (Ch, Int) -> Unit, onOpen: (Ch) -> Unit, onBack: () -> Unit) {
+    var idx by remember { mutableIntStateOf(0) }
+    var rated by remember { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding().padding(16.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("← Retour", color = Color(0xFF22E5FF), fontSize = 14.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onBack() }.padding(8.dp))
+            Spacer(Modifier.weight(1f))
+            Text("✨ Découverte", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Text("$rated notés", color = Color(0xFF8B98A9), fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        val ch = candidates.getOrNull(idx)
+        if (ch == null) {
+            Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text(
+                    if (candidates.isEmpty()) "Ouvre d'abord tes films, puis reviens ici." else "Tout est noté ! Tes recommandations sont à jour.",
+                    color = Color(0xFF8B98A9), fontSize = 14.sp
+                )
+            }
+            return@Column
+        }
+        Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF0E1320)).clickable { onOpen(ch) },
+                contentAlignment = Alignment.Center
+            ) {
+                if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
+                else Text(ch.name, color = Color.White, fontSize = 16.sp, modifier = Modifier.padding(16.dp))
+                RatingRing(ch.rating, Modifier.align(Alignment.TopEnd).padding(10.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(ch.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            Text(catLabel(ch.group), color = Color(0xFF8B98A9), fontSize = 12.sp)
+            Text("Appuie sur l'affiche pour voir la fiche", color = Color(0xFF66738A), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DiscoverBtn("👎", "Pas pour moi", Color(0xFFDB2360)) { onVerdict(ch, -1); rated++; idx++ }
+            DiscoverBtn("⏭", "Pas vu", Color(0xFF3A4252)) { idx++ }
+            DiscoverBtn("👍", "J'aime", Color(0xFF21D07A)) { onVerdict(ch, 1); rated++; idx++ }
+        }
+    }
 }
 
 @Composable

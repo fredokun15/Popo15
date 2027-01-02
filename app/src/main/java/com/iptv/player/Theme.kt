@@ -48,7 +48,7 @@ val Chakra = FontFamily(
     Font(R.font.chakra_petch_semibold, FontWeight.SemiBold), Font(R.font.chakra_petch_bold, FontWeight.Bold)
 )
 // Coin inférieur droit coupé : la signature de toute l'app
-fun cutShape(size: Dp): Shape = CutCornerShape(bottomEnd = (size * 0.85f).coerceAtMost(14.dp))
+fun cutShape(size: Dp): CutCornerShape = CutCornerShape(bottomEnd = (size * 0.85f).coerceAtMost(14.dp))
 
 @Composable
 fun NeoTheme(content: @Composable () -> Unit) {

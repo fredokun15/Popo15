@@ -11,11 +11,12 @@ class TasteMeta(val genres: Set<Int>, val lang: String, val year: String)
 
 class TasteItem(val group: List<Ch>) {
     val ch = group[0]
-    val vote = tasteKey(ch)
-    val key = Taste.cleanKey(ch.nk)
+    val tv = ch.url == null
+    val vote = Taste.voteKey(ch)
+    val key = Taste.metaKey(ch.nk, tv)
     val folder = ch.group
     val guess = Taste.folderGenres(ch.group)
-    val franchise = Taste.franchiseOf(key)
+    val franchise = Taste.franchiseOf(Taste.cleanKey(ch.nk))
     val rating = ratingNum(ch.rating)?.takeIf { it <= 9.6 } ?: 0.0
     val adult = isAdult(ch.name) || isAdult(ch.group)
     val favKeys by lazy { group.map { favKey(it) } }
@@ -46,6 +47,21 @@ object Taste {
     private val SMALL = setOf("le", "la", "les", "the", "un", "une", "de", "du", "des", "of", "a", "and", "et")
 
     fun cleanKey(nk: String): String = RE_YEAR.replace(nk, "").trim().ifBlank { nk }
+    fun metaKey(nk: String, tv: Boolean): String = (if (tv) "s:" else "") + cleanKey(nk)
+
+    /* ----- Votes marqués film (t:f:) ou série (t:s:) ----- */
+    private fun mark(tv: Boolean) = if (tv) "t:s:" else "t:f:"
+    fun voteKey(ch: Ch): String = mark(ch.url == null) + ch.nk
+    private fun typed(v: String) = v.startsWith("t:f:") || v.startsWith("t:s:")
+    fun ofType(votes: Set<String>, tv: Boolean): Set<String> = votes.filter { it.startsWith(mark(tv)) }.toSet()
+    private fun metaOfVote(v: String) = metaKey(v.drop(4), v.startsWith("t:s:"))
+    // Anciens votes sans type : rattachés aux films, puis aux séries, une fois chaque catalogue chargé
+    fun upgrade(votes: Set<String>, films: List<Ch>, shows: List<Ch>): Set<String> {
+        if (votes.all { typed(it) }) return votes
+        val f = films.mapTo(HashSet()) { it.nk }; val s = shows.mapTo(HashSet()) { it.nk }
+        return votes.map { v -> val nk = v.removePrefix("t:"); if (typed(v)) v else if (nk in f) mark(false) + nk else if (nk in s) mark(true) + nk else v }.toSet()
+    }
+
     fun title(name: String): String { val t = cleanTitle(name); return RE_YEAR.replace(RE_TAIL.replace(t, ""), "").trim().ifBlank { t } }
     fun folderGenres(folder: String): Set<Int> { val k = footKey(folder); return FOLDERS.filter { k.contains(it.first) }.flatMap { it.second }.toSet() }
     fun franchiseOf(key: String): String {
@@ -94,60 +110,61 @@ object Taste {
     }
 
     /* ----- Catalogue indexé une fois ----- */
-    private var indexed: List<Ch>? = null
-    private var index: List<TasteItem> = emptyList()
-    private fun indexOf(l: List<Ch>): List<TasteItem> {
-        if (indexed !== l) {
-            index = l.filter { it.group.isNotEmpty() && (it.url != null || it.seriesId != null) }.groupBy { it.nk }.values.map { TasteItem(it) }
-            indexed = l
+    private val indexed = arrayOfNulls<List<Ch>>(2)
+    private val index = arrayOf<List<TasteItem>>(emptyList(), emptyList())
+    private fun indexOf(l: List<Ch>, tv: Boolean): List<TasteItem> {
+        val i = if (tv) 1 else 0
+        if (indexed[i] !== l) {
+            index[i] = l.filter { it.group.isNotEmpty() && (if (tv) it.seriesId != null else it.url != null) }.groupBy { it.nk }.values.map { TasteItem(it) }
+            indexed[i] = l
         }
-        return index
+        return index[i]
     }
 
     @Synchronized
-    fun pools(ctx: Context, l: List<Ch>, fav: Set<String>, liked: Set<String>, disliked: Set<String>, skipped: Set<String>, rail: Boolean = false): TastePools {
+    fun pools(ctx: Context, films: List<Ch>, shows: List<Ch>, tv: Boolean, fav: Set<String>, liked: Set<String>, disliked: Set<String>, skipped: Set<String>, rail: Boolean = false): TastePools {
         loadMetas(ctx)
         val tmdb = loadTmdbKey(ctx)
-        val all = indexOf(l)
-        val votes = liked.size + disliked.size
+        val all = indexOf(if (tv) shows else films, tv)
+        val both = all + indexOf(if (tv) films else shows, !tv)
+        val mine = ofType(liked, tv)
+        val votes = mine.size + ofType(disliked, tv).size
         val likedItems = all.filter { it.vote in liked }
-        val dislikedItems = all.filter { it.vote in disliked }
-        val favItems = if (fav.isEmpty()) emptyList() else all.filter { it.vote !in liked && it.vote !in disliked && it.favKeys.any { k -> k in fav } }
+        val rated = both.filter { it.vote in liked || it.vote in disliked }
+        val favItems = if (fav.isEmpty()) emptyList() else both.filter { it.vote !in liked && it.vote !in disliked && it.favKeys.any { k -> k in fav } }
         val seen = (loadRecents(ctx, "vod").map { it to false } + loadRecents(ctx, "series").map { it to true })
-            .map { (r, tv) -> val n = r.name.substringBefore(" · "); Triple(cleanKey(normKey(n)), n, tv) }.distinctBy { it.first }
-        fun ask(i: TasteItem) = Triple(i.key, i.ch.name, i.ch.url == null)
-        learn(ctx, tmdb, (likedItems + dislikedItems + favItems).map { ask(it) } + seen)
+            .map { (r, s) -> val n = r.name.substringBefore(" · "); Triple(metaKey(normKey(n), s), n, s) }.distinctBy { it.first }.sortedByDescending { it.third == tv }
+        learn(ctx, tmdb, (rated + favItems).map { Triple(it.key, it.ch.name, it.tv) } + seen)
 
-        // Poids par genre : J'aime +2, Pas pour moi -1,5, favori ou déjà vu +1
+        // Poids par genre : J'aime +2, Pas pour moi -1,5, favori ou déjà vu +1. Moitié quand le titre est de l'autre type.
         val w = HashMap<Int, Double>()
         val counted = HashSet<String>()
-        fun add(key: String, guess: Set<Int>, n: Double) {
+        val byKey = HashMap<String, TasteItem>(); both.forEach { byKey.putIfAbsent(it.key, it) }
+        fun add(key: String, weight: Double) {
             if (!counted.add(key)) return
+            val n = if (key.startsWith("s:") == tv) weight else weight / 2
             val g = metas[key]?.genres.orEmpty()
-            if (g.isNotEmpty()) g.forEach { w[it] = (w[it] ?: 0.0) + n } else guess.forEach { w[it] = (w[it] ?: 0.0) + n / 2 }
+            if (g.isNotEmpty()) g.forEach { w[it] = (w[it] ?: 0.0) + n } else byKey[key]?.guess.orEmpty().forEach { w[it] = (w[it] ?: 0.0) + n / 2 }
         }
-        val byKey = HashMap<String, TasteItem>(); all.forEach { byKey.putIfAbsent(it.key, it) }
-        liked.forEach { v -> val k = cleanKey(v.removePrefix("t:")); add(k, byKey[k]?.guess.orEmpty(), 2.0) }
-        disliked.forEach { v -> val k = cleanKey(v.removePrefix("t:")); add(k, byKey[k]?.guess.orEmpty(), -1.5) }
-        favItems.forEach { add(it.key, it.guess, 1.0) }
-        seen.forEach { add(it.first, byKey[it.first]?.guess.orEmpty(), 1.0) }
-        val langs = liked.mapNotNull { metas[cleanKey(it.removePrefix("t:"))]?.lang?.ifBlank { null } }
+        liked.filter { typed(it) }.forEach { add(metaOfVote(it), 2.0) }
+        disliked.filter { typed(it) }.forEach { add(metaOfVote(it), -1.5) }
+        favItems.forEach { add(it.key, 1.0) }
+        seen.forEach { add(it.first, 1.0) }
+        val langs = liked.filter { typed(it) }.mapNotNull { metas[metaOfVote(it)]?.lang?.ifBlank { null } }
         val french = langs.count { it == "fr" } * 2 > langs.size
-        val top = if (liked.isEmpty()) emptyList() else w.entries.filter { it.value > 0 }.sortedByDescending { it.value }.take(2).map { it.key }
+        val top = if (mine.isEmpty()) emptyList() else w.entries.filter { it.value > 0 }.sortedByDescending { it.value }.take(2).map { it.key }
 
         // Une recherche par genre fort ; seuls les titres du catalogue sont retenus
         if (tmdb.isNotBlank()) {
             var changed = false
-            val onlySeries = l.none { it.url != null }
             for (g in top) {
                 if (paused()) break
-                val mine = likedItems.filter { g in metas[it.key]?.genres.orEmpty() }
-                val tv = TO_TV[g] != null && (onlySeries || mine.count { it.ch.url == null } * 2 > mine.size)
-                val res = Trending.byGenre(ctx, tmdb, if (tv) TO_TV[g]!! else g, tv, 1 + (votes / 10) % 5, DAY)
+                val code = if (tv) TO_TV[g] ?: continue else g
+                val res = Trending.byGenre(ctx, tmdb, code, tv, 1 + (votes / 10) % 5, DAY)
                 if (res == null) { pauseUntil = System.currentTimeMillis() + 60_000L; break }
                 res.forEach { o ->
                     listOf("title", "name", "original_title", "original_name").map { o.optString(it) }.filter { it.isNotBlank() }
-                        .map { cleanKey(normKey(it)) }.distinct().filter { it in byKey && metas[it]?.genres.isNullOrEmpty() }
+                        .map { metaKey(normKey(it), tv) }.distinct().filter { it in byKey && metas[it]?.genres.isNullOrEmpty() }
                         .forEach { metas[it] = metaOf(o); changed = true }
                 }
             }
@@ -174,7 +191,7 @@ object Taste {
         val side = cards.filter { c -> genres(c.item).let { g -> g.any { it in near } && g.none { it in top } } && c.score >= 0 }.sortedWith(order)
         val other = cards.filter { c -> genres(c.item).none { it in top || it in near } && c.score >= 0 }
             .sortedWith(compareByDescending<TasteCard> { genres(it.item).isNotEmpty() }.thenByDescending { it.item.rating })
-        val learning = votes < LEARN || liked.isEmpty()
+        val learning = votes < LEARN || mine.isEmpty()
         return TastePools(learning, votes, top.mapNotNull { GENRES[it] }, listOf(taste, side, other, if (learning) lessons(cards) else emptyList(), guessed))
     }
 
@@ -212,11 +229,11 @@ object Taste {
         return out
     }
 
-    // Rangée « Pour vous » : même score, sans ce qui est déjà vu ou en favori
-    fun rail(ctx: Context, l: List<Ch>, fav: Set<String>, liked: Set<String>, disliked: Set<String>, skipped: Set<String>): List<List<Ch>> {
-        if (l.isEmpty() || liked.isEmpty()) return emptyList()
+    // Rangée « Pour vous » d'un type : même score, sans ce qui est déjà vu ou en favori
+    fun rail(ctx: Context, films: List<Ch>, shows: List<Ch>, tv: Boolean, fav: Set<String>, liked: Set<String>, disliked: Set<String>, skipped: Set<String>): List<List<Ch>> {
+        if ((if (tv) shows else films).isEmpty() || ofType(liked, tv).isEmpty()) return emptyList()
         val n = HashMap<String, Int>()
-        return pools(ctx, l, fav, liked, disliked, skipped, rail = true).pools[0]
+        return pools(ctx, films, shows, tv, fav, liked, disliked, skipped, rail = true).pools[0]
             .filter { c -> val k = c.item.franchise; n[k] = (n[k] ?: 0) + 1; n[k]!! <= 2 }.take(18).map { it.item.group }
     }
 }

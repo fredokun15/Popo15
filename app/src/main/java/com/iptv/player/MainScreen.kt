@@ -91,6 +91,12 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     var showFavOnly by remember { mutableStateOf(false) }
     var recentsVer by remember { mutableIntStateOf(0) }
     var epgReady by remember { mutableIntStateOf(0) }
+    var guideVer by remember(reloadKey) { mutableIntStateOf(0) }      // guide des playlists lu
+    var backupOn by remember { mutableStateOf(EpgStore.backupOn(ctx)) }
+    var backupUrl by remember { mutableStateOf(EpgStore.backupUrl(ctx)) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var backupTest by remember { mutableStateOf(false) }
+    var backupRes by remember { mutableStateOf<EpgStore.Backup?>(null) }
     val homeScroll = rememberLazyListState()   // on retrouve sa place dans l'Accueil après une lecture
 
     fun srcOf(ch: Ch): Cfg = sources.getOrElse(ch.srcIdx) { sources.first() }
@@ -334,8 +340,25 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             withContext(Dispatchers.IO) {
                 srcs.forEach { i -> try { EpgStore.ensure(ctx, sources.getOrElse(i) { sources.first() }, i, false) } catch (_: Exception) {} }
             }
-            epgReady++
+            epgReady++; guideVer++
         }
+    }
+    // Guide de secours : après celui des playlists, et seulement s'il est activé avec une adresse
+    suspend fun runBackup(force: Boolean) {
+        val live = memCache["live"] ?: return
+        backupBusy = true
+        try {
+            val on = backupOn
+            backupRes = withContext(Dispatchers.IO) { EpgStore.backup(ctx, live, force, on) }
+            if (on) {
+                val out = withContext(Dispatchers.IO) { live.map { if (it.epgId.isBlank() && EpgStore.hasBackup(it)) it.copy(epgId = EpgStore.slot(it)).also { c -> c.nk } else it } }
+                if (memCache["live"] === live && out != live) memCache["live"] = out
+                epgReady++
+            }
+        } finally { backupBusy = false }
+    }
+    LaunchedEffect(section, guideVer, backupOn, backupUrl, memCache["live"]) {
+        if (section == "live" && guideVer > 0 && backupOn && backupUrl.isNotBlank() && !backupTest) runBackup(false)
     }
     // Anciens favoris et goûts : rattachés au bon contenu dès que le catalogue est là
     LaunchedEffect(doneSecs["live"]) {
@@ -346,6 +369,14 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             val films = memCache["vod"] ?: emptyList()
             val l = upgradeTastes(likedKeys, films); val d = upgradeTastes(dislikedKeys, films)
             if (l != likedKeys || d != dislikedKeys) { likedKeys = l; dislikedKeys = d; saveTastes(ctx, l, d) }
+        }
+    }
+    LaunchedEffect(doneSecs["vod"], doneSecs["series"]) {
+        if (doneSecs["vod"] == true) {
+            val films = memCache["vod"] ?: emptyList(); val shows = if (doneSecs["series"] == true) memCache["series"] ?: emptyList() else emptyList()
+            val l = Taste.upgrade(likedKeys, films, shows); val d = Taste.upgrade(dislikedKeys, films, shows); val k = Taste.upgrade(skippedKeys, films, shows)
+            if (l != likedKeys || d != dislikedKeys) { likedKeys = l; dislikedKeys = d; saveTastes(ctx, l, d) }
+            if (k != skippedKeys) { skippedKeys = k; Taste.saveSkipped(ctx, k) }
         }
     }
     // Séries suivies : une fois par jour, nouveaux épisodes dans la playlist + prochaine diffusion
@@ -400,12 +431,11 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         return
     }
     if (discover) {
-        val films = memCache["vod"]; val shows = memCache["series"]
-        val catalog = remember(films, shows) { (films ?: emptyList()) + (shows ?: emptyList()) }
+        val none = remember { emptyList<Ch>() }
         DiscoverScreen(
-            catalog, favCh, likedKeys, dislikedKeys, skippedKeys,
+            memCache["vod"] ?: none, memCache["series"] ?: none, startTv = section == "series", favCh, likedKeys, dislikedKeys, skippedKeys,
             onVerdict = { ch, v ->
-                val k = tasteKey(ch)
+                val k = Taste.voteKey(ch)
                 if (v == 0) { skippedKeys = skippedKeys + k; Taste.saveSkipped(ctx, skippedKeys) }
                 else {
                     if (v > 0) { likedKeys = likedKeys + k; dislikedKeys = dislikedKeys - k }
@@ -445,8 +475,11 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             )
         }
     }
-    val homeReco by produceState(emptyList<List<Ch>>(), isHome, vodL, seriesL, favCh, likedKeys, dislikedKeys, skippedKeys, recentsVer) {
-        if (isHome) value = withContext(Dispatchers.IO) { Taste.rail(ctx, (vodL ?: emptyList()) + (seriesL ?: emptyList()), favCh, likedKeys, dislikedKeys, skippedKeys) }
+    val homeReco by produceState(emptyList<List<Ch>>() to emptyList<List<Ch>>(), isHome, vodL, seriesL, favCh, likedKeys, dislikedKeys, skippedKeys, recentsVer) {
+        if (isHome) value = withContext(Dispatchers.IO) {
+            val f = vodL ?: emptyList(); val s = seriesL ?: emptyList()
+            Taste.rail(ctx, f, s, false, favCh, likedKeys, dislikedKeys, skippedKeys) to Taste.rail(ctx, f, s, true, favCh, likedKeys, dislikedKeys, skippedKeys)
+        }
     }
     fun heroOf(r: Resume) = Hero(r.ch.name.substringBefore(" · "), listOfNotNull("Continuer à regarder", r.ch.name.substringAfter(" · ", "").ifEmpty { null }).joinToString("  ·  "),
         r.ch.logo, kindOf(r.ch) == "series", play = { openPlayer(r.ch) }, playLabel = "Reprendre", info = if (r.ch.streamId != null && kindOf(r.ch) == "vod") ({ onItem(r.ch) }) else null)
@@ -457,7 +490,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         play = if (c.url != null) ({ openPlayer(c, null, g) }) else null, playLabel = if (c.url == null) "Voir les épisodes" else "Regarder", info = { onItem(c, null, g) }) }
     var picked by remember(reloadKey) { mutableStateOf<Hero?>(null) }   // titre survolé à la télécommande
     val hero = if (!isHome) null else picked ?: home.resume.firstOrNull()?.let { heroOf(it) }
-        ?: home.trends.firstOrNull { it.second != null }?.let { heroOf(it.first, it.second) } ?: homeReco.firstOrNull()?.let { heroOf(it) }
+        ?: home.trends.firstOrNull { it.second != null }?.let { heroOf(it.first, it.second) } ?: (homeReco.first + homeReco.second).firstOrNull()?.let { heroOf(it) }
         ?: home.trends.firstOrNull()?.let { heroOf(it.first, null) }
     val heroArt = if (hero != null) rememberArt(hero.title, hero.tv, hero.art) else Art()
 
@@ -510,9 +543,9 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         if (isHome) {
             HomeContent(hero, heroArt, fixedHero = wide && !short, short = short, state = homeScroll,
                 message = (secErrors["vod"] ?: secErrors["series"]),
-                trends = home.trends, reco = homeReco, resume = home.resume,
+                trends = home.trends, recoFilms = homeReco.first, recoShows = homeReco.second, resume = home.resume,
                 onFocusTrend = { t, c -> picked = heroOf(t, c) }, onTrend = { t, c -> if (c != null) onItem(c, null, listOf(c)) else picked = heroOf(t, null) },
-                onFocusReco = { g -> picked = heroOf(g) }, onReco = { g -> onItem(g[0], homeReco.map { it[0] }, g) },
+                onFocusReco = { g -> picked = heroOf(g) }, onReco = { g -> onItem(g[0], (if (g[0].url == null) homeReco.second else homeReco.first).map { it[0] }, g) },
                 onFocusResume = { r -> picked = heroOf(r) }, onResume = { r -> openPlayer(r.ch) })
             return@Column
         }
@@ -574,7 +607,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         val onFavCh: (Ch) -> Unit = { c -> toggleFav(c) }
         val recoGroups by produceState(emptyList<List<Ch>>(), items, recentsVer, favCh, section, likedKeys, dislikedKeys, skippedKeys) {
             if (!isVodSec || value.any { (it[0].seriesId != null) != (section == "series") }) value = emptyList()
-            if (isVodSec) value = withContext(Dispatchers.IO) { Taste.rail(ctx, items, favCh, likedKeys, dislikedKeys, skippedKeys) }
+            if (isVodSec) value = withContext(Dispatchers.IO) { Taste.rail(ctx, vodL ?: emptyList(), seriesL ?: emptyList(), section == "series", favCh, likedKeys, dislikedKeys, skippedKeys) }
         }
 
         var showCatPick by remember(section) { mutableStateOf(false) }
@@ -676,7 +709,19 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             }
         }
 
-        if (showCatSettings) {
+        if (showCatSettings && section == "live") {
+            val counts = remember(srcItems) { srcItems.filter { it.group.isNotEmpty() }.groupBy { it.group }.mapValues { (_, l) -> l.distinctBy { it.nk }.size } }
+            LiveSettings(counts, hiddenCats,
+                onHidden = { ns -> hiddenCats = ns; saveHidden(ctx, section, ns); if (selCat in ns) selCat = "" },
+                backupOn = backupOn, backupUrl = backupUrl, backupBusy = backupBusy, backup = backupRes,
+                onBackup = { on, url ->
+                    EpgStore.setBackupUrl(ctx, url); EpgStore.setBackupOn(ctx, on)
+                    backupUrl = EpgStore.backupUrl(ctx); backupOn = on; backupRes = null
+                    if (!on) epgReady++
+                },
+                onTest = { url -> EpgStore.setBackupUrl(ctx, url); backupUrl = EpgStore.backupUrl(ctx); backupTest = true; scope.launch { try { runBackup(true) } finally { backupTest = false } } },
+                onClose = { showCatSettings = false })
+        } else if (showCatSettings) {
             AlertDialog(
                 onDismissRequest = { showCatSettings = false },
                 containerColor = Color(0xFF0E1320),

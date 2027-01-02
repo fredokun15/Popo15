@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -24,8 +25,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -217,45 +221,61 @@ fun MatchRow(label: String, m: FMatch, channels: List<Ch>?, onPlay: (Ch) -> Unit
     }
 }
 
+// Cartes d'un type (films ou séries), gardées quand on change d'onglet
+private class DiscoverTab {
+    var cards by mutableStateOf(List<TasteCard?>(Taste.CARDS) { null })
+    var pools by mutableStateOf<TastePools?>(null)
+    val gone = HashMap<Int, Double>()        // score de la carte partie, par place
+    val shown = HashMap<String, Int>()       // dossiers déjà montrés
+}
+
 // Découverte : 6 cartes à noter (1 = j'aime, -1 = pas pour moi, 0 = pas vu)
 @Composable
-fun DiscoverScreen(catalog: List<Ch>, fav: Set<String>, liked: Set<String>, disliked: Set<String>, skipped: Set<String>,
+fun DiscoverScreen(films: List<Ch>, shows: List<Ch>, startTv: Boolean, fav: Set<String>, liked: Set<String>, disliked: Set<String>, skipped: Set<String>,
                    onVerdict: (Ch, Int) -> Unit, onReset: () -> Unit, onOpen: (Ch) -> Unit, onBack: () -> Unit) {
     BackHandler { onBack() }
     val ctx = LocalContextSafe()
-    var cards by remember { mutableStateOf(List<TasteCard?>(Taste.CARDS) { null }) }
-    var pools by remember { mutableStateOf<TastePools?>(null) }
-    val gone = remember { HashMap<Int, Double>() }        // score de la carte partie, par place
-    val shown = remember { HashMap<String, Int>() }       // dossiers déjà montrés
+    var tv by remember { mutableStateOf(startTv) }
+    val tabs = remember { listOf(DiscoverTab(), DiscoverTab()) }
+    val tab = tabs[if (tv) 1 else 0]
+    val catalog = if (tv) shows else films
+    val mine = Taste.ofType(liked, tv)
     var askReset by remember { mutableStateOf(false) }
-    LaunchedEffect(catalog, liked, disliked, skipped) {
+    LaunchedEffect(tv, films, shows, liked, disliked, skipped) {
         if (catalog.isEmpty()) return@LaunchedEffect
-        val p = withContext(Dispatchers.IO) { Taste.pools(ctx, catalog, fav, liked, disliked, skipped) }
-        val before = cards
-        cards = Taste.fill(before, p, gone, shown)
-        cards.forEachIndexed { i, c -> if (c != null && before[i] == null) { shown[c.item.folder] = (shown[c.item.folder] ?: 0) + 1 } }
-        gone.clear()
-        pools = p
+        val p = withContext(Dispatchers.IO) { Taste.pools(ctx, films, shows, tv, fav, liked, disliked, skipped) }
+        val before = tab.cards
+        tab.cards = Taste.fill(before, p, tab.gone, tab.shown)
+        tab.cards.forEachIndexed { i, c -> if (c != null && before[i] == null) { tab.shown[c.item.folder] = (tab.shown[c.item.folder] ?: 0) + 1 } }
+        tab.gone.clear()
+        tab.pools = p
     }
     fun vote(i: Int, c: TasteCard, v: Int) {
-        gone[i] = c.score
-        cards = cards.mapIndexed { j, x -> if (j == i) null else x }
+        tab.gone[i] = c.score
+        tab.cards = tab.cards.mapIndexed { j, x -> if (j == i) null else x }
         onVerdict(c.item.ch, v)
     }
+    val cards = tab.cards; val gone = tab.gone
+    val kind = if (tv) "séries" else "films"
     NeoScreen(dim = 0.6f) { Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             NeoIconBtn(Ic.Back, "Retour") { onBack() }
-            Text("Découverte", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
-            NeoButton("Réinitialiser", icon = Ic.Restart) { askReset = true }
+            Text("Découverte", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(horizontal = 12.dp))
         }
-        val p = pools
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            NeoChip("Films", !tv) { tv = false }
+            NeoChip("Séries", tv) { tv = true }
+            Spacer(Modifier.weight(1f))
+            NeoButton("Tout réinitialiser", icon = Ic.Restart) { askReset = true }
+        }
+        val p = tab.pools
         Text(when {
-            catalog.isEmpty() -> "Le catalogue se charge…"
+            catalog.isEmpty() -> "Les $kind se chargent…"
             p == null -> "Je prépare tes cartes…"
-            p.learning && liked.isEmpty() -> "Je ne connais pas encore tes goûts. Note des titres que tu as vus (${p.votes} sur ${Taste.LEARN})."
-            p.learning -> "J'apprends tes goûts (${p.votes} sur ${Taste.LEARN})."
-            p.top.isEmpty() -> "${p.votes} titres notés."
-            else -> "Surtout ${p.top.joinToString(" et ")}, d'après ${p.votes} titres notés."
+            p.learning && mine.isEmpty() -> "Je ne connais pas encore tes goûts en $kind. Note des titres que tu as vus (${p.votes} sur ${Taste.LEARN})."
+            p.learning -> "J'apprends tes goûts en $kind (${p.votes} sur ${Taste.LEARN})."
+            p.top.isEmpty() -> "${p.votes} votes sur les $kind."
+            else -> "Surtout ${p.top.joinToString(" et ")}, d'après ${p.votes} votes sur les $kind."
         }, color = Neo.Soft, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 10.dp))
         Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf(Triple(Ic.Dislike, "Pas pour moi", Neo.Pink), Triple(Ic.Next, "Pas vu", Neo.Soft), Triple(Ic.Like, "J'aime", Neo.Cyan)).forEach { (ic, label, col) ->
@@ -281,14 +301,103 @@ fun DiscoverScreen(catalog: List<Ch>, fav: Set<String>, liked: Set<String>, disl
     } }
     if (askReset) AlertDialog(
         onDismissRequest = { askReset = false },
-        title = { Text("Réinitialiser tes goûts ?", color = Color.White) },
-        text = { Text("Tes J'aime, Pas pour moi et Pas vu seront effacés. Tes favoris restent.", color = Neo.Soft) },
-        confirmButton = { NeoButton("Réinitialiser", style = 2) {
-            askReset = false; gone.clear(); shown.clear(); pools = null
-            cards = List(Taste.CARDS) { null }; onReset()
+        title = { Text("Tout réinitialiser, films et séries ?", color = Color.White) },
+        text = { Text("Tes J'aime, Pas pour moi et Pas vu seront effacés pour les films ET pour les séries. Tes favoris restent.", color = Neo.Soft) },
+        confirmButton = { NeoButton("Effacer les deux", style = 2) {
+            askReset = false
+            tabs.forEach { t -> t.gone.clear(); t.shown.clear(); t.pools = null; t.cards = List(Taste.CARDS) { null } }
+            onReset()
         } },
         dismissButton = { NeoButton("Annuler") { askReset = false } }
     )
+}
+
+// Réglages du Live : catégories affichées et guide de secours
+@Composable
+fun LiveSettings(counts: Map<String, Int>, hidden: Set<String>, onHidden: (Set<String>) -> Unit,
+                 backupOn: Boolean, backupUrl: String, backupBusy: Boolean, backup: EpgStore.Backup?,
+                 onBackup: (Boolean, String) -> Unit, onTest: (String) -> Unit, onClose: () -> Unit) {
+    var guide by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf(backupUrl) }
+    var sorted by remember { mutableIntStateOf(0) }
+    val all = counts.keys
+    fun put(ns: Set<String>) { onHidden(ns); sorted++ }
+    fun close() { if (url.trim() != backupUrl) onBackup(backupOn, url); onClose() }
+    // Cochées d'abord, puis A-Z. Une case cochée ne change de place qu'à la prochaine ouverture, pour garder le focus.
+    val order = remember(all, sorted, query) {
+        val abc = java.text.Collator.getInstance(java.util.Locale.FRENCH)
+        all.filter { catLabel(it).contains(query.trim(), true) }
+            .sortedWith { a, b -> val d = (a in hidden).compareTo(b in hidden); if (d != 0) d else abc.compare(catLabel(a), catLabel(b)) }
+    }
+    val checked = remember(all, hidden) { all.filter { it !in hidden }.sortedBy { catLabel(it).lowercase() } }
+    Dialog(onDismissRequest = { close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxWidth(0.95f).widthIn(max = 820.dp).fillMaxHeight(0.94f).clip(cutShape(16.dp)).background(Color(0xFF0E1320)).padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NeoButton("Catégories", style = if (guide) 0 else 1, big = true) { guide = false }
+                    NeoButton("Guide TV", style = if (guide) 1 else 0, big = true) { guide = true }
+                }
+                NeoIconBtn(Ic.Close, "Fermer", size = 48.dp) { close() }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (guide) Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                Text("Guide de secours", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Complète seulement les chaînes sans programme. Le guide de ta playlist reste prioritaire.", color = Neo.Soft, fontSize = 16.sp, lineHeight = 22.sp, modifier = Modifier.padding(vertical = 8.dp))
+                Row(Modifier.fillMaxWidth().tvFocus(cutShape(12.dp)).clip(cutShape(12.dp)).background(Color(0x14FFFFFF))
+                    .toggleable(backupOn, role = Role.Switch) { onBackup(it, url) }.heightIn(min = 60.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Utiliser le guide de secours", color = Color.White, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = backupOn, onCheckedChange = null)
+                }
+                OutlinedTextField(url, { url = it }, label = { Text("Adresse XMLTV (.xml ou .gz)") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
+                Text("Choisis le guide d'un seul pays : c'est plus léger.", color = Neo.Dim, fontSize = 16.sp, modifier = Modifier.padding(bottom = 12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    NeoButton(if (backup?.failed == true) "Réessayer" else "Tester", style = 1, icon = if (backup?.failed == true) Ic.Refresh else Ic.Check, big = true) { if (!backupBusy) onTest(url) }
+                    if (backupBusy) CircularProgressIndicator(Modifier.padding(start = 14.dp).size(24.dp), strokeWidth = 2.dp)
+                }
+                if (backup != null && !backupBusy) Text(backup.message, color = if (backup.failed) Color(0xFFFF8A80) else Neo.Cyan, fontSize = 16.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 12.dp))
+            }
+            else LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                item {
+                    OutlinedTextField(query, { query = it }, label = { Text("Rechercher une catégorie") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("${checked.size} cochées / ${all.size}", color = Neo.Cyan, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 10.dp))
+                }
+                if (checked.isNotEmpty()) item {
+                    LazyRow(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(checked) { g ->
+                            Row(Modifier.tvFocus(cutShape(12.dp)).clip(cutShape(12.dp)).background(Neo.Cyan).clickable { onHidden(hidden + g) }
+                                .heightIn(min = 48.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(catLabel(g), color = Neo.Ink, fontSize = 16.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.width(8.dp)); NeoIcon(Ic.Close, 13.dp, Neo.Ink)
+                            }
+                        }
+                    }
+                }
+                item {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NeoButton("Tout afficher", big = true) { put(hidden - all) }
+                        NeoButton("Tout masquer", big = true) { put(hidden + all) }
+                        NeoButton("Inverser", big = true) { put((hidden - all) + (all - hidden)) }
+                        NeoButton("Francophones seulement", big = true) { put((hidden - all) + all.filter { !isFranco(it) }) }
+                        NeoButton("Masquer les adultes", big = true) { put(hidden + all.filter { isAdult(it) }) }
+                    }
+                }
+                items(order, key = { it }) { g ->
+                    val on = g !in hidden
+                    Row(Modifier.padding(vertical = 4.dp).fillMaxWidth().tvFocus(cutShape(14.dp)).clip(cutShape(14.dp)).background(if (on) Color(0x2622E5FF) else Color(0x0DFFFFFF))
+                        .toggleable(on, role = Role.Checkbox) { onHidden(if (on) hidden + g else hidden - g) }.heightIn(min = 64.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(catLabel(g), color = Color.White, fontSize = 18.sp, lineHeight = 22.sp, maxLines = 2, fontWeight = FontWeight.SemiBold)
+                            Text("${counts[g]} ${if (counts[g] == 1) "chaîne" else "chaînes"}", color = Neo.Soft, fontSize = 16.sp)
+                        }
+                        Box(Modifier.size(34.dp).clip(cutShape(10.dp)).background(if (on) Neo.Cyan else Color(0x33FFFFFF)), contentAlignment = Alignment.Center) { if (on) NeoIcon(Ic.Check, 20.dp, Neo.Ink) }
+                    }
+                }
+                if (order.isEmpty()) item { Text("Aucune catégorie trouvée.", color = Neo.Dim, fontSize = 16.sp, modifier = Modifier.padding(12.dp)) }
+            }
+        }
+    }
 }
 
 @Composable

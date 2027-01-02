@@ -42,7 +42,7 @@ fun HeroBlock(h: Hero, art: Art, short: Boolean) {
 @Composable
 fun HomeContent(
     hero: Hero?, art: Art, fixedHero: Boolean, short: Boolean, state: LazyListState, message: String?,
-    trends: List<Pair<TrendItem, Ch?>>, reco: List<List<Ch>>, resume: List<Resume>,
+    trends: List<Pair<TrendItem, Ch?>>, recoFilms: List<List<Ch>>, recoShows: List<List<Ch>>, resume: List<Resume>,
     onFocusTrend: (TrendItem, Ch?) -> Unit, onTrend: (TrendItem, Ch?) -> Unit,
     onFocusReco: (List<Ch>) -> Unit, onReco: (List<Ch>) -> Unit,
     onFocusResume: (Resume) -> Unit, onResume: (Resume) -> Unit
@@ -57,16 +57,16 @@ fun HomeContent(
                 PosterRail("Tendances", trends.map { (t, c) -> Poster(t.title, t.poster, c?.rating ?: "", dimmed = c == null) },
                     onFocus = { i -> onFocusTrend(trends[i].first, trends[i].second) }) { i -> onTrend(trends[i].first, trends[i].second) }
             }
-            if (reco.isNotEmpty()) item {
-                PosterRail("Pour vous", reco.map { Poster(it[0].name, it[0].logo, it[0].rating, count = it.size) },
+            listOf("Pour vous · Films" to recoFilms, "Pour vous · Séries" to recoShows).forEach { (title, reco) -> if (reco.isNotEmpty()) item {
+                PosterRail(title, reco.map { Poster(it[0].name, it[0].logo, it[0].rating, count = it.size) },
                     onFocus = { i -> onFocusReco(reco[i]) }) { i -> onReco(reco[i]) }
-            }
+            } }
             if (resume.isNotEmpty()) item {
                 WideRail("Continuer à regarder", resume.map { r ->
                     WideItem(r.ch.name.substringBefore(" · "), r.ch.name.substringAfter(" · ", ""), "", r.ch.logo, crop = true, percent = r.percent, onFocus = { onFocusResume(r) }) { onResume(r) }
                 })
             }
-            if (trends.isEmpty() && reco.isEmpty() && resume.isEmpty() && message == null) item {
+            if (trends.isEmpty() && recoFilms.isEmpty() && recoShows.isEmpty() && resume.isEmpty() && message == null) item {
                 Text("Regarde un film ou note quelques titres dans Films › Découverte : ton Accueil se remplira tout seul.",
                     color = Neo.Soft, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.widthIn(max = 460.dp).padding(16.dp))
             }

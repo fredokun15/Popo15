@@ -238,8 +238,10 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
 
 @Composable
 fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit, onRename: (Int, String) -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContextSafe()
     var renameIdx by remember { mutableStateOf(-1) }
     var renameText by remember { mutableStateOf("") }
+    var tmdbKey by remember { mutableStateOf(loadTmdbKey(ctx)) }
     Column(Modifier.fillMaxSize().background(Color(0xFF07080F)).statusBarsPadding().padding(16.dp)) {
         TextButton(onClick = onBack) { Text("← Retour", color = Color(0xFF22E5FF)) }
         Text("Mes playlists", color = Color.White, fontSize = 22.sp)
@@ -268,6 +270,16 @@ fun SourcesScreen(sources: List<Cfg>, onAdd: () -> Unit, onDelete: (Int) -> Unit
         }
         Spacer(Modifier.height(8.dp))
         Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text("➕ Ajouter une playlist") }
+        Spacer(Modifier.height(16.dp))
+        Divider(color = Color(0x14FFFFFF))
+        Spacer(Modifier.height(10.dp))
+        Text("🔥 Tendances", color = Color.White, fontSize = 15.sp)
+        OutlinedTextField(
+            tmdbKey, { tmdbKey = it; saveTmdbKey(ctx, it.trim()) }, singleLine = true,
+            label = { Text("Clé API TMDB (gratuite)") }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+        )
+        Text("Crée une clé gratuite sur themoviedb.org (Réglages → API), colle-la ici pour activer la rangée Tendances dans Accueil, Films et Séries.",
+            color = Color(0xFF66738A), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
     }
     if (renameIdx >= 0) {
         AlertDialog(
@@ -318,6 +330,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var dislikedKeys by remember { mutableStateOf(initTastes.second) }
     var discover by remember { mutableStateOf(false) }
     var catalogLoading by remember { mutableStateOf(false) }
+    var trendMovies by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
+    var trendTv by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
     var qualityList by remember { mutableStateOf<List<Ch>?>(null) }
     var playingPlot by remember { mutableStateOf("") }
     var vodGroup by remember { mutableStateOf<List<Ch>?>(null) }
@@ -490,6 +504,22 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             else -> openPlayer(ch, queue, qualities)
         }
     }
+    fun trendMatch(t: TrendItem, tv: Boolean): Ch? {
+        val k = normKey(t.title)
+        return items.firstOrNull { (if (tv) it.seriesId != null else it.url != null) && normKey(it.name) == k }
+    }
+    fun openTrend(t: TrendItem, tv: Boolean) {
+        val m = trendMatch(t, tv)
+        if (m != null) onItem(m, null, listOf(m))
+        else android.widget.Toast.makeText(ctx, "« ${t.title} » n'est pas dans ton catalogue", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    LaunchedEffect(Unit) {
+        val key = loadTmdbKey(ctx)
+        if (key.isNotBlank()) {
+            trendMovies = withContext(Dispatchers.IO) { Trending.fetch(ctx, key, "movie") }
+            trendTv = withContext(Dispatchers.IO) { Trending.fetch(ctx, key, "tv") }
+        }
+    }
     var pendingCat by remember { mutableStateOf("") }
     LaunchedEffect(section) { loadSection(section); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
     LaunchedEffect(selCat, section) {
@@ -637,6 +667,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 }
                 if (recentGroups.isNotEmpty()) item { Rail("Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
                 if (homeReco.isNotEmpty()) item { Rail("Pour vous", homeReco, null) { g -> onItem(g[0], homeReco.map { it[0] }, g) } }
+                if (trendMovies.isNotEmpty()) item { TrendRail("🔥 Tendances", trendMovies, { trendMatch(it, false) != null }) { openTrend(it, false) } }
                 items(byCat) { (cat, reps) ->
                     Rail(catLabel(cat), reps.take(20), onTitle = { pendingCat = cat; section = "vod" }) { g -> onItem(g[0], reps.map { it[0] }, g) }
                 }
@@ -780,6 +811,11 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                         LazyColumn(Modifier.fillMaxSize()) {
                             item { Rail("▶ Continuer à regarder", recentGroups, null) { g -> openPlayer(g[0]) } }
                             item { Rail("✨ Pour vous", recoGroups, null) { g -> onItem(g[0], recoGroups.map { it[0] }, g) } }
+                            val trendList = if (section == "series") trendTv else trendMovies
+                            if (trendList.isNotEmpty()) item {
+                                val tv = section == "series"
+                                TrendRail("🔥 Tendances", trendList, { trendMatch(it, tv) != null }) { openTrend(it, tv) }
+                            }
                             items(catReps) { (cat, creps) ->
                                 Rail(catLabel(cat), creps.take(20), onTitle = { selCat = cat }) { g -> onItem(g[0], creps.map { it[0] }, g) }
                             }
@@ -1044,6 +1080,39 @@ fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: 
     }
     LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
         items(groups) { g -> PosterCard(g, 104.dp) { onItem(g) } }
+    }
+}
+
+// Rangée Tendances (TMDB) : affiches externes, matchées avec le catalogue
+@Composable
+fun TrendRail(title: String, list: List<TrendItem>, inCatalog: (TrendItem) -> Boolean, onClick: (TrendItem) -> Unit) {
+    if (list.isEmpty()) return
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.width(3.dp).height(15.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFFF3D8B)))
+        Spacer(Modifier.width(8.dp))
+        Text(title.uppercase(), color = Color.White, fontSize = 13.sp, maxLines = 1, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold)
+    }
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
+        items(list) { t ->
+            val has = inCatalog(t)
+            Column(Modifier.width(104.dp).padding(end = 10.dp).tvFocus(RoundedCornerShape(12.dp), grow = true).clickable { onClick(t) }) {
+                Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF141B2B)), contentAlignment = Alignment.Center) {
+                    if (t.poster.isNotEmpty()) AsyncImage(model = t.poster, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    else Text(t.title, color = Color.White, fontSize = 11.sp, maxLines = 3, modifier = Modifier.padding(6.dp))
+                    if (!has) {
+                        Box(Modifier.fillMaxSize().background(Color(0x99000000)))
+                        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC000000)).padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
+                            Text("Pas au catalogue", color = Color(0xFFB9C2CE), fontSize = 9.sp, maxLines = 1)
+                        }
+                    }
+                }
+                Text(t.title, color = Color.White, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+                if (t.year.isNotBlank()) Text(t.year, color = Color(0xFF8B98A9), fontSize = 10.sp)
+            }
+        }
     }
 }
 

@@ -115,6 +115,10 @@ fun loadFavCh(c: Context): Set<String> {
 // Dossier de cache durable (filesDir, non vidé par Android sous pression de stockage)
 fun Context.catalogDir(): File = File(filesDir, "catalog").apply { if (!exists()) mkdirs() }
 
+// Clé TMDB (tendances) — saisie par l'utilisateur, stockée chiffrée
+fun saveTmdbKey(c: Context, k: String) { c.iptvPrefs().edit().putString("tmdb_key", k).apply() }
+fun loadTmdbKey(c: Context): String = c.iptvPrefs().getString("tmdb_key", "") ?: ""
+
 // Goûts pour la découverte : films aimés / pas pour moi (clé stable par contenu)
 fun tasteKey(ch: Ch): String = ch.streamId?.takeIf { it.isNotBlank() } ?: normKey(ch.name)
 fun loadTastes(c: Context): Pair<Set<String>, Set<String>> {

@@ -332,6 +332,9 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var catalogLoading by remember { mutableStateOf(false) }
     var trendMovies by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
     var trendTv by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
+    var searchByActor by remember { mutableStateOf(false) }
+    var actorTitles by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var actorSearching by remember { mutableStateOf(false) }
     var qualityList by remember { mutableStateOf<List<Ch>?>(null) }
     var playingPlot by remember { mutableStateOf("") }
     var vodGroup by remember { mutableStateOf<List<Ch>?>(null) }
@@ -520,6 +523,17 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             trendTv = withContext(Dispatchers.IO) { Trending.fetch(ctx, key, "tv") }
         }
     }
+    // Recherche par acteur (via TMDB), avec anti-rebond
+    LaunchedEffect(search, searchByActor, section) {
+        if (searchByActor && section != "live" && search.trim().length >= 2) {
+            val key = loadTmdbKey(ctx)
+            if (key.isBlank()) { actorTitles = emptySet(); actorSearching = false; return@LaunchedEffect }
+            actorSearching = true
+            kotlinx.coroutines.delay(500)
+            val res = withContext(Dispatchers.IO) { Trending.actorTitles(ctx, key, search.trim()) }
+            actorTitles = res; actorSearching = false
+        } else { actorTitles = emptySet(); actorSearching = false }
+    }
     var pendingCat by remember { mutableStateOf("") }
     LaunchedEffect(section) { loadSection(section); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
     LaunchedEffect(selCat, section) {
@@ -606,11 +620,27 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             NavIcon("↻") { loadSection(section, forceRefresh = true) }
             NavIcon("≡") { onManageSources() }
         }
-        if (showSearch && section != "foot" && section != "home") OutlinedTextField(
-            search, { search = it },
-            label = { Text(if (selCat.isEmpty()) "Rechercher…" else "Rechercher dans ${catLabel(selCat)}…") },
-            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-        )
+        if (showSearch && section != "foot" && section != "home") {
+            OutlinedTextField(
+                search, { search = it },
+                label = { Text(if (searchByActor) "Nom d'un acteur…" else if (selCat.isEmpty()) "Rechercher…" else "Rechercher dans ${catLabel(selCat)}…") },
+                singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+            if (section == "vod" || section == "series") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val chip: @Composable (String, Boolean, () -> Unit) -> Unit = { lbl, sel, onC ->
+                        Text(lbl, color = if (sel) Color(0xFF05080F) else Color(0xFF22E5FF), fontSize = 12.sp,
+                            modifier = Modifier.padding(end = 6.dp).clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) Color(0xFF22E5FF) else Color(0x2622E5FF)).clickable { onC() }.padding(horizontal = 12.dp, vertical = 5.dp))
+                    }
+                    chip("Titre", !searchByActor) { searchByActor = false }
+                    chip("Acteur", searchByActor) { searchByActor = true }
+                    if (actorSearching) { Spacer(Modifier.width(6.dp)); CircularProgressIndicator(Modifier.size(12.dp), color = Color(0xFF22E5FF), strokeWidth = 2.dp) }
+                    if (searchByActor && loadTmdbKey(ctx).isBlank())
+                        Text("Clé TMDB requise (réglages)", color = Color(0xFFFF8A80), fontSize = 10.sp, modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+        }
         if (catalogLoading) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(12.dp), color = Color(0xFF22E5FF), strokeWidth = 2.dp)
@@ -786,12 +816,13 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             }
 
             // ----- Centre ----- (mémorisé : évite de refiltrer/regrouper à chaque image)
-            val groups = remember(srcItems, hiddenCats, selCat, showFavOnly, search, favCh) {
+            val groups = remember(srcItems, hiddenCats, selCat, showFavOnly, search, favCh, searchByActor, actorTitles) {
                 srcItems.filter {
                     it.group !in hiddenCats &&
                         (selCat.isEmpty() || it.group == selCat) &&
                         (!showFavOnly || (it.url != null && it.url in favCh)) &&
-                        it.name.contains(search, true)
+                        (if (searchByActor) (actorTitles.isNotEmpty() && normKey(it.name) in actorTitles)
+                         else it.name.contains(search, true))
                 }.groupBy { normKey(it.name) }.values.toList()
             }
             val reps = remember(groups) { groups.map { it[0] } }

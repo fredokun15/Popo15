@@ -35,6 +35,39 @@ object Trending {
         return parse(raw, type)
     }
 
+    // Recherche par acteur : renvoie les clés normalisées de sa filmographie (films + séries)
+    fun actorTitles(ctx: Context, key: String, query: String): Set<String> {
+        if (key.isBlank() || query.isBlank()) return emptySet()
+        return try {
+            val q = java.net.URLEncoder.encode(query, "UTF-8")
+            val personRaw = get("https://api.themoviedb.org/3/search/person?api_key=$key&language=fr-FR&query=$q")
+            val people = JSONObject(personRaw).optJSONArray("results") ?: return emptySet()
+            if (people.length() == 0) return emptySet()
+            val id = people.getJSONObject(0).optInt("id", -1)
+            if (id < 0) return emptySet()
+            val credRaw = get("https://api.themoviedb.org/3/person/$id/combined_credits?api_key=$key&language=fr-FR")
+            val cast = JSONObject(credRaw).optJSONArray("cast") ?: return emptySet()
+            val out = HashSet<String>()
+            for (i in 0 until cast.length()) {
+                val o = cast.getJSONObject(i)
+                val t = o.optString("title").ifBlank { o.optString("name") }
+                if (t.isNotBlank()) out.add(normKey(t))
+            }
+            out
+        } catch (_: Exception) { emptySet() }
+    }
+
+    private fun get(u: String): String {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 20000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", IPTV_UA)
+        c.setRequestProperty("Accept", "application/json")
+        val code = c.responseCode
+        val stream = if (code in 200..299) c.inputStream else c.errorStream
+        return stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+    }
+
     private fun parse(raw: String, type: String): List<TrendItem> {
         val out = ArrayList<TrendItem>()
         try {

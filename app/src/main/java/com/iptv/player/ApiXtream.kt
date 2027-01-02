@@ -12,7 +12,8 @@ import java.security.MessageDigest
 
 /* ---------------- API Xtream ---------------- */
 object Api {
-    private const val MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000L // 7 jours de cache disque (rafraîchir via ↻)
+    private const val MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000L // 7 jours (listes de catégories)
+    private const val CONTENT_TTL = 48 * 60 * 60 * 1000L   // 48 h (titres d'une catégorie : nouveautés)
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private fun httpGet(u: String): String {
         val c = URL(u).openConnection() as HttpURLConnection
@@ -45,9 +46,9 @@ object Api {
     private fun cacheName(cfg: Cfg, tag: String) =
         "xt_" + (cfg.host + "|" + cfg.user + "|" + tag).hashCode() + ".json"
     // Récupère une réponse de l'API, depuis le cache disque si récent (sauf refresh)
-    private fun api(ctx: Context, cfg: Cfg, action: String, extra: String = "", refresh: Boolean): String {
+    private fun api(ctx: Context, cfg: Cfg, action: String, extra: String = "", refresh: Boolean, maxAge: Long = MAX_AGE_MS): String {
         val f = File(ctx.cacheDir, cacheName(cfg, action + extra))
-        if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < MAX_AGE_MS) {
+        if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < maxAge) {
             try { return f.readText() } catch (_: Exception) {}
         }
         val data = httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=$action$extra")
@@ -122,7 +123,7 @@ object Api {
     fun streamsFor(ctx: Context, cfg: Cfg, section: String, cat: Cat, refresh: Boolean): List<Ch> {
         val action = if (section == "series") "get_series" else "get_vod_streams"
         val extra = "&category_id=" + enc(cat.id)
-        val arr = JSONArray(api(ctx, cfg, action, extra, refresh))
+        val arr = JSONArray(api(ctx, cfg, action, extra, refresh, CONTENT_TTL))
         val list = ArrayList<Ch>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -170,6 +171,19 @@ object Api {
     }
     private fun cats(cm: Map<String, String>): List<Cat> =
         listOf(Cat("", "Tous")) + cm.entries.map { Cat(it.key, it.value) }.sortedBy { it.name }
+
+    // Préchargement à l'ajout : tout le catalogue, catégorie par catégorie, mis en cache disque
+    fun prefetchAll(ctx: Context, cfg: Cfg, onProgress: (String) -> Unit = {}) {
+        onProgress("Chaînes…")
+        try { loadLive(ctx, cfg, refresh = true) } catch (_: Exception) {}
+        for ((label, sec) in listOf("Films" to "vod", "Séries" to "series")) {
+            val cats = try { categoryList(ctx, cfg, sec, refresh = true) } catch (_: Exception) { emptyList() }
+            cats.forEachIndexed { i, cat ->
+                onProgress("$label ${i + 1}/${cats.size}")
+                try { streamsFor(ctx, cfg, sec, cat, refresh = true) } catch (_: Exception) {}
+            }
+        }
+    }
 
     fun vodInfo(cfg: Cfg, vodId: String): VodInfo {
         val o = org.json.JSONObject(httpGet("${cfg.host}/player_api.php?username=${enc(cfg.user)}&password=${enc(cfg.pass)}&action=get_vod_info&vod_id=$vodId"))

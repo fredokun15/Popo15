@@ -219,13 +219,7 @@ fun SetupScreen(canCancel: Boolean, onAdded: (Cfg) -> Unit, onCancel: () -> Unit
                     val c = Cfg(host.trim().trimEnd('/'), user.trim(), pass.trim(), ext, name.trim())
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) {
-                                Api.loadLive(ctx, c, refresh = true)
-                                scope.launch(Dispatchers.Main) { progress = "Films…" }
-                                try { Api.loadVod(ctx, c, refresh = true) } catch (_: Exception) {}
-                                scope.launch(Dispatchers.Main) { progress = "Séries…" }
-                                try { Api.loadSeries(ctx, c, refresh = true) } catch (_: Exception) {}
-                            }
+                            withContext(Dispatchers.IO) { Api.prefetchAll(ctx, c) { msg -> scope.launch(Dispatchers.Main) { progress = msg } } }
                             onAdded(c)
                         } catch (e: Exception) { error = "Échec : ${e.message ?: e}" } finally { loading = false; progress = "" }
                     }
@@ -310,12 +304,10 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var previewGroup by remember { mutableStateOf<List<Ch>?>(null) }
     var srcFilter by remember { mutableStateOf(-1) } // -1 = toutes les playlists
     var loadGen by remember { mutableIntStateOf(0) }
-    // Stalker VOD/séries : catégories connues (idx source -> liste (catId,titre)) + catégories déjà chargées
+    // Listes de catégories connues par source (pour la barre latérale et la réactivation)
     var stalkerCatList by remember { mutableStateOf<Map<Int, List<Pair<String, String>>>>(emptyMap()) }
-    var loadedStalkerCats by remember { mutableStateOf<Set<String>>(emptySet()) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var xtreamCats by remember { mutableStateOf<Map<Int, List<Cat>>>(emptyMap()) }
-    var loadedXtream by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCatSettings by remember { mutableStateOf(false) }
     var hiddenCats by remember(section) { mutableStateOf(loadHidden(ctx, section)) }
     var favCats by remember(section) { mutableStateOf(loadFavCats(ctx, section)) }
@@ -346,8 +338,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
     fun loadSection(sec: String, forceRefresh: Boolean = false) {
         seriesData = null; selCat = ""; search = ""; previewCh = null
-        stalkerCatList = emptyMap(); loadedStalkerCats = emptySet()
-        xtreamCats = emptyMap(); loadedXtream = emptySet(); loadError = null
+        stalkerCatList = emptyMap(); xtreamCats = emptyMap(); loadError = null
         if (forceRefresh && sources.any { it.kind == "stalker" }) Stalker.clearCache(ctx)
         val dataSec = if (sec == "home") "vod" else sec   // Accueil s'appuie sur les films (cache partagé)
         val cached = memCache[dataSec]
@@ -356,6 +347,8 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
         val gen = loadGen
         loading = true
         items = emptyList()
+        // Catégories masquées de cette section : on ne les charge pas en mémoire (elles restent sur le disque)
+        val hidden = if (dataSec == "vod" || dataSec == "series") loadHidden(ctx, dataSec) else emptySet()
         scope.launch {
             val res = arrayOfNulls<List<Ch>>(sources.size)
             val errors = ArrayList<String>()
@@ -367,15 +360,15 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                     val sname = src.name.ifEmpty { "Source ${idx + 1}" }
                     fun tag(l: List<Ch>) = l.map { it.copy(srcIdx = idx, sourceName = sname) }
                     if (dataSec == "vod" || dataSec == "series") {
+                        val acc = ArrayList<Ch>()
                         if (src.kind == "stalker") {
-                            // Toutes les catégories (servies depuis le cache disque après le 1er ajout)
                             val cats = withContext(Dispatchers.IO) { try { Stalker.categories(ctx, src, dataSec) } catch (e: Exception) { errors.add(e.message ?: "Portail Stalker indisponible."); emptyList() } }
                             if (gen != loadGen) return@launch
-                            stalkerCatList = stalkerCatList + (idx to cats)   // catégories visibles tout de suite
+                            stalkerCatList = stalkerCatList + (idx to cats)   // catégories visibles dans le menu tout de suite
                             res[idx] = emptyList(); items = rebuild(); clearLoad()
-                            val acc = ArrayList<Ch>()
                             for ((cid, ctitle) in cats) {
                                 if (gen != loadGen) return@launch
+                                if (ctitle in hidden) continue   // catégorie masquée : non chargée
                                 val catList = withContext(Dispatchers.IO) {
                                     try {
                                         val prog: (List<Ch>) -> Unit = { partial -> scope.launch(Dispatchers.Main) { if (gen == loadGen) { res[idx] = tag(acc + partial); items = rebuild(); clearLoad() } } }
@@ -384,17 +377,19 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                                 }
                                 acc.addAll(catList)
                                 if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
-                                loadedStalkerCats = loadedStalkerCats + "$idx|$cid"
                             }
                         } else {
-                            // Xtream : catalogue complet (cache disque 7 j), pour que la recherche couvre tout
-                            val full = withContext(Dispatchers.IO) {
-                                try {
-                                    if (dataSec == "vod") Api.loadVod(ctx, src, forceRefresh).second
-                                    else Api.loadSeries(ctx, src, forceRefresh).second
-                                } catch (e: Exception) { errors.add((e as? ApiException)?.message ?: e.message ?: "Chargement impossible."); emptyList() }
+                            val cats = withContext(Dispatchers.IO) { try { Api.categoryList(ctx, src, dataSec, forceRefresh) } catch (e: Exception) { errors.add((e as? ApiException)?.message ?: e.message ?: "Chargement impossible."); emptyList() } }
+                            if (gen != loadGen) return@launch
+                            xtreamCats = xtreamCats + (idx to cats)   // catégories visibles dans le menu tout de suite
+                            res[idx] = emptyList(); items = rebuild(); clearLoad()
+                            for (cat in cats) {
+                                if (gen != loadGen) return@launch
+                                if (cat.name in hidden) continue   // catégorie masquée : non chargée
+                                val catList = withContext(Dispatchers.IO) { try { Api.streamsFor(ctx, src, dataSec, cat, forceRefresh) } catch (_: Exception) { emptyList() } }
+                                acc.addAll(catList)
+                                if (gen == loadGen) { res[idx] = tag(acc); items = rebuild() }
                             }
-                            if (gen == loadGen) { res[idx] = tag(full); items = rebuild(); clearLoad() }
                         }
                     } else {
                         val finalList = withContext(Dispatchers.IO) {
@@ -416,13 +411,12 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
             }
         }
     }
-    // Chargement à la demande d'une catégorie Stalker (quand on la sélectionne)
-    fun loadStalkerCat(title: String) {
+    // Réactive une catégorie masquée : charge seulement celle-là (depuis le cache disque), si pas déjà en mémoire
+    fun loadOneCat(title: String) {
+        if (title.isEmpty() || items.any { it.group == title }) return
+        val dataSec = if (section == "home") "vod" else section
         stalkerCatList.forEach { (idx, cats) ->
             val pair = cats.firstOrNull { it.second == title } ?: return@forEach
-            val key = "$idx|${pair.first}"
-            if (key in loadedStalkerCats) return@forEach
-            loadedStalkerCats = loadedStalkerCats + key
             val src = sources.getOrNull(idx) ?: return@forEach
             val sname = src.name.ifEmpty { "Source ${idx + 1}" }
             scope.launch {
@@ -432,35 +426,35 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                             scope.launch(Dispatchers.Main) {
                                 val have = items.mapNotNull { it.url ?: it.seriesId }.toHashSet()
                                 val add = raw.filter { (it.url ?: it.seriesId) !in have }.map { it.copy(srcIdx = idx, sourceName = sname) }
-                                if (add.isNotEmpty()) items = items + add
+                                if (add.isNotEmpty()) { items = items + add; memCache[dataSec] = items }
                             }
                         }
-                        if (section == "vod") Stalker.loadVodCategory(ctx, src, pair.first, title, prog)
-                        else Stalker.loadSeriesCategory(ctx, src, pair.first, title, prog)
+                        if (dataSec == "series") Stalker.loadSeriesCategory(ctx, src, pair.first, title, prog)
+                        else Stalker.loadVodCategory(ctx, src, pair.first, title, prog)
                     }
                 } catch (_: Exception) {}
             }
         }
-    }
-    // Chargement à la demande d'une catégorie Xtream (quand on la sélectionne)
-    fun loadXtreamCat(title: String) {
         xtreamCats.forEach { (idx, cats) ->
             val cat = cats.firstOrNull { it.name == title } ?: return@forEach
-            val key = "$idx|${cat.id}"
-            if (key in loadedXtream) return@forEach
-            loadedXtream = loadedXtream + key
             val src = sources.getOrNull(idx) ?: return@forEach
             if (src.kind == "stalker") return@forEach
             val sname = src.name.ifEmpty { "Source ${idx + 1}" }
             scope.launch {
                 try {
-                    val raw = withContext(Dispatchers.IO) { Api.streamsFor(ctx, src, section, cat, false) }
+                    val raw = withContext(Dispatchers.IO) { Api.streamsFor(ctx, src, dataSec, cat, false) }
                     val have = items.mapNotNull { it.url ?: it.seriesId }.toHashSet()
                     val add = raw.filter { (it.url ?: it.seriesId) !in have }.map { it.copy(srcIdx = idx, sourceName = sname) }
-                    if (add.isNotEmpty()) items = items + add
+                    if (add.isNotEmpty()) { items = items + add; memCache[dataSec] = items }
                 } catch (_: Exception) {}
             }
         }
+    }
+    // Masque une catégorie : retire ses titres de la mémoire (elle reste sur le disque, réactivable d'un coup)
+    fun dropCat(title: String) {
+        val dataSec = if (section == "home") "vod" else section
+        items = items.filter { it.group != title }
+        memCache[dataSec] = items
     }
     fun openPlayer(ch: Ch, queue: List<Ch>? = null, qualities: List<Ch>? = null) {
         playQueue = queue
@@ -490,7 +484,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
     var pendingCat by remember { mutableStateOf("") }
     LaunchedEffect(section) { loadSection(section); if (pendingCat.isNotEmpty()) { selCat = pendingCat; pendingCat = "" } }
     LaunchedEffect(selCat, section) {
-        if (selCat.isNotEmpty() && (section == "vod" || section == "series")) { loadStalkerCat(selCat); loadXtreamCat(selCat) }
+        if (selCat.isNotEmpty() && (section == "vod" || section == "series")) loadOneCat(selCat)
     }
     LaunchedEffect(items, section) {
         if (section == "live" && items.isNotEmpty()) {
@@ -769,12 +763,19 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 text = {
                     Column {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PillButton("Tout masquer") { hiddenCats = allCats.toSet(); saveHidden(ctx, section, hiddenCats); selCat = "" }
-                            PillButton("Tout afficher") { hiddenCats = emptySet(); saveHidden(ctx, section, hiddenCats) }
+                            PillButton("Tout masquer") {
+                                hiddenCats = allCats.toSet(); saveHidden(ctx, section, hiddenCats); selCat = ""
+                                if (section == "vod" || section == "series") { items = emptyList(); memCache[section] = emptyList() }
+                            }
+                            PillButton("Tout afficher") {
+                                hiddenCats = emptySet(); saveHidden(ctx, section, hiddenCats)
+                                if (section == "vod" || section == "series") allCats.forEach { loadOneCat(it) }
+                            }
                         }
                         Spacer(Modifier.height(10.dp))
                         PillButton("🇫🇷 Garder seulement les francophones", filled = true) {
                             hiddenCats = allCats.filter { !isFranco(it) }.toSet(); saveHidden(ctx, section, hiddenCats); selCat = ""
+                            if (section == "vod" || section == "series") allCats.forEach { if (it in hiddenCats) dropCat(it) else loadOneCat(it) }
                         }
                         Spacer(Modifier.height(6.dp))
                         Text("Coche = visible · ▲▼ pour réordonner", color = Color(0xFF66738A), fontSize = 11.sp)
@@ -795,6 +796,7 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                                             val ns = hiddenCats.toMutableSet()
                                             if (visible) { ns.add(g); if (selCat == g) selCat = "" } else ns.remove(g)
                                             hiddenCats = ns; saveHidden(ctx, section, ns)
+                                            if (section == "vod" || section == "series") { if (visible) dropCat(g) else loadOneCat(g) }
                                         },
                                         colors = CheckboxDefaults.colors(checkedColor = Color(0xFF22E5FF), uncheckedColor = Color(0xFF66738A))
                                     )

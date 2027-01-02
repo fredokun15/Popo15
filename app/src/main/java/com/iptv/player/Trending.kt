@@ -90,6 +90,26 @@ object Trending {
         } catch (_: Exception) { Art() }
     }
 
+    // Un titre : null = pas de réponse, objet vide = titre inconnu de TMDB
+    fun find(key: String, title: String, tv: Boolean): JSONObject? = try {
+        val k = normKey(title)
+        JSONObject(get("https://api.themoviedb.org/3/search/" + (if (tv) "tv" else "movie") + "?api_key=$key&language=fr-FR&query=" + java.net.URLEncoder.encode(title, "UTF-8")))
+            .optJSONArray("results")?.let { arr ->
+                (0 until arr.length()).map { arr.getJSONObject(it) }.firstOrNull { o ->
+                    listOf("title", "name", "original_title", "original_name").any { o.optString(it).let { x -> x.isNotBlank() && normKey(x) == k } }
+                } ?: JSONObject()
+            }
+    } catch (_: Exception) { null }
+
+    // Titres populaires d'un genre ; null = pas de réponse
+    fun byGenre(ctx: Context, key: String, genre: Int, tv: Boolean, page: Int, ttl: Long): List<JSONObject>? = try {
+        val type = if (tv) "tv" else "movie"
+        val f = File(ctx.catalogDir(), "genre_${type}_${genre}_$page.json")
+        val raw = DiskCache.read(f, Load.FRESH, ttl) ?: get("https://api.themoviedb.org/3/discover/$type?api_key=$key&language=fr-FR&sort_by=popularity.desc&vote_count.gte=200&include_adult=false&with_genres=$genre&page=$page")
+            .also { if (it.contains("\"results\"")) DiskCache.write(f, it) }
+        JSONObject(raw).optJSONArray("results")?.let { arr -> (0 until arr.length()).map { arr.getJSONObject(it) } }
+    } catch (_: Exception) { null }
+
     private fun get(u: String): String {
         val c = URL(u).openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 20000

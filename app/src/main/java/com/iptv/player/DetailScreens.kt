@@ -10,7 +10,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -108,10 +109,14 @@ fun Synopsis(t: String) {
 @Composable
 fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
     val ctx = LocalContextSafe()
-    var matches by remember { mutableStateOf<List<FMatch>?>(null) }
-    var err by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        try { matches = withContext(Dispatchers.IO) { Foot.fixtures(ctx) } } catch (_: Exception) { err = true }
+    var token by remember { mutableStateOf(Foot.token(ctx)) }
+    var draft by remember { mutableStateOf("") }
+    var off by remember { mutableStateOf(Foot.clubsOff(ctx)) }
+    var tries by remember { mutableIntStateOf(0) }
+    var res by remember { mutableStateOf<FResult?>(null) }
+    LaunchedEffect(token, tries) {
+        res = null
+        res = withContext(Dispatchers.IO) { Foot.load(ctx) }
     }
     val sportReps = remember(liveItems) {
         // Diffuseurs francophones demandés
@@ -120,12 +125,12 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
             ch.url != null && kw.any { ch.name.uppercase().contains(it) } && (isFranco(ch.name) || isFranco(ch.group))
         }.groupBy { it.nk }.map { it.value[0] }.sortedBy { it.name }
     }
-    fun channelsFor(m: FMatch): List<Ch> {
-        val h = teamTokens(m.home); val a = teamTokens(m.away)
-        if (h.isEmpty() || a.isEmpty()) return emptyList()
-        return liveItems.asSequence().filter { ch ->
-            ch.url != null && run { val n = footKey(ch.name); h.any { n.contains(it) } && a.any { n.contains(it) } }
-        }.groupBy { it.nk }.map { it.value[0] }.take(6)
+    // Chaînes de la playlist susceptibles de diffuser chaque compétition, francophones d'abord
+    val airing = remember(liveItems) {
+        Foot.COMPS.associate { (code, _) ->
+            code to liveItems.filter { it.url != null && Foot.airs(code, it.name) }.groupBy { it.nk }.map { it.value[0] }
+                .sortedByDescending { isFranco(it.name) || isFranco(it.group) }.take(8)
+        }
     }
     LazyColumn(Modifier.fillMaxSize()) {
         if (sportReps.isNotEmpty()) {
@@ -149,27 +154,56 @@ fun FootballContent(liveItems: List<Ch>, onPlay: (Ch) -> Unit) {
                 }
             }
         }
-        if (matches == null && !err) item { Box(Modifier.fillMaxWidth().padding(26.dp), Alignment.Center) { CircularProgressIndicator() } }
-        if (err) item { Text("Planning indisponible pour le moment (réseau). Les chaînes sport restent accessibles ci-dessus.", color = Color(0xFF8B98A9), fontSize = 13.sp, modifier = Modifier.padding(16.dp)) }
-        matches?.let { ms ->
-            if (ms.isEmpty() && !err) item { Text("Aucun match à venir trouvé.", color = Color(0xFF8B98A9), modifier = Modifier.padding(16.dp)) }
-            Foot.LEAGUES.forEach { (lname, _) ->
-                val lm = ms.filter { it.league == lname && it.ts > System.currentTimeMillis() - 2 * 60 * 60 * 1000L }
-                if (lm.isNotEmpty()) {
-                    item { RailTitle(lname, null) }
-                    items(lm) { m -> MatchRow(m, channelsFor(m), onPlay) }
+        if (token.isBlank()) item {
+            Column(Modifier.widthIn(max = 560.dp).padding(16.dp)) {
+                Text("Colle ta clé gratuite football-data.org pour voir les matchs de tes clubs.", color = Neo.Soft, fontSize = 14.sp, lineHeight = 20.sp)
+                OutlinedTextField(draft, { draft = it }, label = { Text("Clé football-data.org") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp))
+                NeoButton("Enregistrer", style = 1, icon = Ic.Check) { if (draft.isNotBlank()) { Foot.saveToken(ctx, draft); token = Foot.token(ctx); draft = "" } }
+            }
+        } else {
+            item { RailTitle("Mes clubs", null) }
+            item {
+                LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                    items(Foot.CLUBS) { c ->
+                        NeoChip(c.name, c.name !in off) { off = if (c.name in off) off - c.name else off + c.name; Foot.saveClubsOff(ctx, off) }
+                    }
                 }
             }
+            val r = res
+            if (r == null) item { Box(Modifier.fillMaxWidth().padding(26.dp), Alignment.Center) { CircularProgressIndicator() } }
+            else {
+                r.error?.let { e ->
+                    item {
+                        Column(Modifier.padding(16.dp)) {
+                            Text(e, color = Color(0xFFFF8A80), fontSize = 14.sp, modifier = Modifier.padding(bottom = 10.dp))
+                            NeoButton("Réessayer", icon = Ic.Refresh) { tries++ }
+                        }
+                    }
+                }
+                val now = System.currentTimeMillis()
+                if (r.matches.isNotEmpty()) items(Foot.CLUBS.filter { it.name !in off }) { c ->
+                    val next = Foot.nextOf(r.matches, c, now); val last = Foot.lastOf(r.matches, c)
+                    RailTitle(c.name, null)
+                    if (next != null) MatchRow(if (next.live) "En cours" else "Prochain match", next, airing[next.comp].orEmpty(), onPlay)
+                    if (last != null) MatchRow("Dernier match", last, null, onPlay)
+                    if (next == null && last == null) Text("Aucun match sur cette période.", color = Neo.Dim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                }
+                else if (r.error == null) item { Text("Aucun match sur cette période.", color = Neo.Dim, modifier = Modifier.padding(16.dp)) }
+            }
+            item { Box(Modifier.padding(16.dp)) { NeoButton("Changer la clé") { Foot.saveToken(ctx, ""); token = "" } } }
         }
     }
 }
 
+// channels = null : match terminé, pas de chaîne à proposer
 @Composable
-fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
+fun MatchRow(label: String, m: FMatch, channels: List<Ch>?, onPlay: (Ch) -> Unit) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 5.dp).fillMaxWidth().clip(cutShape(16.dp)).background(Color(0xD90E1320)).padding(horizontal = 14.dp, vertical = 11.dp)) {
-        Text(fmtMatch(m.ts), color = Color(0xFF8B98A9), fontSize = 11.sp)
-        Text("${m.home}  —  ${m.away}", color = Color.White, fontSize = 16.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
-        if (channels.isNotEmpty()) {
+        Text("$label  ·  ${Foot.COMPS.toMap()[m.comp]}  ·  ${fmtMatch(m.ts)}", color = Neo.Dim, fontSize = 12.sp)
+        val score = if ((m.done || m.live) && m.hs >= 0 && m.aws >= 0) "${m.hs} - ${m.aws}" else "—"
+        Text("${m.home}  $score  ${m.away}", color = Color.White, fontSize = 16.sp, maxLines = 2, fontWeight = FontWeight.SemiBold)
+        if (channels != null && channels.isEmpty()) Text("Aucune chaîne correspondante", color = Neo.Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        if (!channels.isNullOrEmpty()) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
                 channels.forEach { ch ->
                     Text(
@@ -183,65 +217,78 @@ fun MatchRow(m: FMatch, channels: List<Ch>, onPlay: (Ch) -> Unit) {
     }
 }
 
+// Découverte : 6 cartes à noter (1 = j'aime, -1 = pas pour moi, 0 = pas vu)
 @Composable
-fun RowScope.DiscoverBtn(icon: Ic, label: String, col: Color, onClick: () -> Unit) {
-    Column(
-        Modifier.weight(1f).clip(cutShape(14.dp)).background(col.copy(alpha = 0.55f))
-            .tvFocus(cutShape(14.dp)).clickable { onClick() }.padding(vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        NeoIcon(icon, 24.dp, Color.White)
-        Spacer(Modifier.height(3.dp))
-        Text(label, color = Color.White, fontSize = 11.sp, maxLines = 1)
-    }
-}
-
-// Découverte : note des films (aimé / pas pour moi / pas vu) pour affiner les recommandations
-@Composable
-fun DiscoverScreen(candidates: List<Ch>, onVerdict: (Ch, Int) -> Unit, onOpen: (Ch) -> Unit, onBack: () -> Unit) {
+fun DiscoverScreen(catalog: List<Ch>, fav: Set<String>, liked: Set<String>, disliked: Set<String>, skipped: Set<String>,
+                   onVerdict: (Ch, Int) -> Unit, onReset: () -> Unit, onOpen: (Ch) -> Unit, onBack: () -> Unit) {
     BackHandler { onBack() }
-    var idx by remember { mutableIntStateOf(0) }
-    var rated by remember { mutableIntStateOf(0) }
-    NeoScreen(poster = candidates.getOrNull(idx)?.logo ?: "", dim = 0.6f) { Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    val ctx = LocalContextSafe()
+    var cards by remember { mutableStateOf(List<TasteCard?>(Taste.CARDS) { null }) }
+    var pools by remember { mutableStateOf<TastePools?>(null) }
+    val gone = remember { HashMap<Int, Double>() }        // score de la carte partie, par place
+    val shown = remember { HashMap<String, Int>() }       // dossiers déjà montrés
+    var askReset by remember { mutableStateOf(false) }
+    LaunchedEffect(catalog, liked, disliked, skipped) {
+        if (catalog.isEmpty()) return@LaunchedEffect
+        val p = withContext(Dispatchers.IO) { Taste.pools(ctx, catalog, fav, liked, disliked, skipped) }
+        val before = cards
+        cards = Taste.fill(before, p, gone, shown)
+        cards.forEachIndexed { i, c -> if (c != null && before[i] == null) { shown[c.item.folder] = (shown[c.item.folder] ?: 0) + 1 } }
+        gone.clear()
+        pools = p
+    }
+    fun vote(i: Int, c: TasteCard, v: Int) {
+        gone[i] = c.score
+        cards = cards.mapIndexed { j, x -> if (j == i) null else x }
+        onVerdict(c.item.ch, v)
+    }
+    NeoScreen(dim = 0.6f) { Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             NeoIconBtn(Ic.Back, "Retour") { onBack() }
-            Spacer(Modifier.weight(1f))
-            Text("Découverte", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            Text("$rated notés", color = Color(0xFF8B98A9), fontSize = 12.sp)
+            Text("Découverte", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+            NeoButton("Réinitialiser", icon = Ic.Restart) { askReset = true }
         }
-        Spacer(Modifier.height(12.dp))
-        val ch = candidates.getOrNull(idx)
-        if (ch == null) {
-            Box(Modifier.fillMaxSize(), Alignment.Center) {
-                Text(
-                    if (candidates.isEmpty()) "Ouvre d'abord tes films, puis reviens ici." else "Tout est noté ! Tes recommandations sont à jour.",
-                    color = Color(0xFF8B98A9), fontSize = 14.sp
-                )
+        val p = pools
+        Text(when {
+            catalog.isEmpty() -> "Le catalogue se charge…"
+            p == null -> "Je prépare tes cartes…"
+            p.learning && liked.isEmpty() -> "Je ne connais pas encore tes goûts. Note des titres que tu as vus (${p.votes} sur ${Taste.LEARN})."
+            p.learning -> "J'apprends tes goûts (${p.votes} sur ${Taste.LEARN})."
+            p.top.isEmpty() -> "${p.votes} titres notés."
+            else -> "Surtout ${p.top.joinToString(" et ")}, d'après ${p.votes} titres notés."
+        }, color = Neo.Soft, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 10.dp))
+        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf(Triple(Ic.Dislike, "Pas pour moi", Neo.Pink), Triple(Ic.Next, "Pas vu", Neo.Soft), Triple(Ic.Like, "J'aime", Neo.Cyan)).forEach { (ic, label, col) ->
+                NeoIcon(ic, 14.dp, col); Text(label, color = Neo.Soft, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp, end = 16.dp))
             }
-            return@Column
         }
-        Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                Modifier.weight(1f).fillMaxWidth().clip(cutShape(18.dp)).background(Color(0x990E1320)).clickable { onOpen(ch) },
-                contentAlignment = Alignment.Center
-            ) {
-                if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
-                else Text(ch.name, color = Color.White, fontSize = 16.sp, modifier = Modifier.padding(16.dp))
-                RatingRing(ch.rating, Modifier.align(Alignment.TopEnd).padding(10.dp))
+        if (p != null && cards.all { it == null }) Text("Plus rien à proposer pour l'instant.", color = Neo.Dim, fontSize = 14.sp)
+        LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(Taste.CARDS) { i ->
+                val c = cards[i]
+                if (c == null) Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f), Alignment.Center) { if (p == null || gone.containsKey(i)) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
+                else Column {
+                    PosterView(posterOf(c.item.group), Modifier.fillMaxWidth()) { onOpen(c.item.ch) }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        NeoIconBtn(Ic.Dislike, "Pas pour moi", tint = Neo.Pink) { vote(i, c, -1) }
+                        NeoIconBtn(Ic.Next, "Pas vu", tint = Neo.Soft) { vote(i, c, 0) }
+                        NeoIconBtn(Ic.Like, "J'aime", tint = Neo.Ink, fill = Neo.Cyan) { vote(i, c, 1) }
+                    }
+                }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(ch.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-            Text(catLabel(ch.group), color = Color(0xFF8B98A9), fontSize = 12.sp)
-            Text("Appuie sur l'affiche pour voir la fiche", color = Color(0xFF66738A), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DiscoverBtn(Ic.Dislike, "Pas pour moi", Color(0xFFDB2360)) { onVerdict(ch, -1); rated++; idx++ }
-            DiscoverBtn(Ic.Next, "Pas vu", Color(0xFF3A4252)) { idx++ }
-            DiscoverBtn(Ic.Like, "J'aime", Color(0xFF21D07A)) { onVerdict(ch, 1); rated++; idx++ }
         }
     } }
+    if (askReset) AlertDialog(
+        onDismissRequest = { askReset = false },
+        title = { Text("Réinitialiser tes goûts ?", color = Color.White) },
+        text = { Text("Tes J'aime, Pas pour moi et Pas vu seront effacés. Tes favoris restent.", color = Neo.Soft) },
+        confirmButton = { NeoButton("Réinitialiser", style = 2) {
+            askReset = false; gone.clear(); shown.clear(); pools = null
+            cards = List(Taste.CARDS) { null }; onReset()
+        } },
+        dismissButton = { NeoButton("Annuler") { askReset = false } }
+    )
 }
 
 @Composable

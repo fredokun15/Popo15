@@ -1,99 +1,101 @@
 package com.iptv.player
 
 import android.content.Context
-import android.util.Base64
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.io.File
-import java.security.MessageDigest
 
-/* ---------------- Football (planning 5 ligues majeures via TheSportsDB) ---------------- */
-data class FMatch(val league: String, val home: String, val away: String, val ts: Long)
+/* ---------------- Football (football-data.org) ---------------- */
+data class FMatch(val comp: String, val home: String, val away: String, val ts: Long, val status: String, val hs: Int, val aws: Int) {
+    val done get() = status == "FINISHED"
+    val live get() = status == "IN_PLAY" || status == "PAUSED"
+}
+class FClub(val name: String, val words: List<String>)
+class FResult(val matches: List<FMatch>, val error: String?)
 
 object Foot {
-    // nom affiché -> id de ligue TheSportsDB (seulement les ligues des clubs suivis)
-    val LEAGUES = listOf(
-        "Premier League" to "4328",
-        "La Liga" to "4335",
-        "Bundesliga" to "4331"
+    val COMPS = listOf("PL" to "Premier League", "PD" to "Liga", "CL" to "Ligue des champions")
+    val CLUBS = listOf(
+        FClub("Manchester City", listOf("MANCHESTER", "CITY")), FClub("Arsenal", listOf("ARSENAL")), FClub("Liverpool", listOf("LIVERPOOL")),
+        FClub("Manchester United", listOf("MANCHESTER", "UNITED")), FClub("Chelsea", listOf("CHELSEA")), FClub("Tottenham", listOf("TOTTENHAM")),
+        FClub("Real Madrid", listOf("REAL", "MADRID")), FClub("Barcelona", listOf("FC", "BARCELONA")), FClub("Atletico Madrid", listOf("ATLETICO", "MADRID")),
+        FClub("Paris Saint-Germain", listOf("PARIS", "GERMAIN")), FClub("Bayern Munich", listOf("BAYERN")), FClub("Borussia Dortmund", listOf("DORTMUND")),
+        FClub("Juventus", listOf("JUVENTUS")), FClub("Inter", listOf("INTERNAZIONALE")), FClub("Milan", listOf("AC", "MILAN"))
     )
-    // On ne garde que les matchs de ces clubs
-    private val CLUBS = listOf(
-        "MANCHESTER CITY", "ARSENAL", "LIVERPOOL", "MANCHESTER UNITED", "CHELSEA",
-        "REAL MADRID", "BARCELONA", "BAYERN"
-    )
-    private const val KEY = "123" // clé gratuite publique
     private const val MAX_AGE_MS = 6 * 60 * 60 * 1000L // cache 6 h
+    private const val DAY = 24 * 60 * 60 * 1000L
 
-    private fun get(u: String): String {
+    fun token(ctx: Context): String = ctx.iptvPrefs().getString("fd_token", "") ?: ""
+    fun saveToken(ctx: Context, t: String) { ctx.iptvPrefs().edit().putString("fd_token", t.trim()).apply() }
+    // On retient les clubs décochés : tous cochés par défaut
+    fun clubsOff(ctx: Context): Set<String> = (ctx.iptvPrefs().getString("fd_clubs_off", "") ?: "").split("|").filter { it.isNotBlank() }.toSet()
+    fun saveClubsOff(ctx: Context, off: Set<String>) { ctx.iptvPrefs().edit().putString("fd_clubs_off", off.joinToString("|")).apply() }
+
+    private fun words(s: String) = footKey(s).split(" ")
+    private fun plays(m: FMatch, c: FClub) = listOf(m.home, m.away).any { t -> words(t).let { w -> c.words.all { it in w } } }
+    fun nextOf(l: List<FMatch>, c: FClub, now: Long): FMatch? =
+        l.filter { plays(it, c) && (it.live || (it.status in setOf("SCHEDULED", "TIMED") && it.ts > now - 3 * 60 * 60 * 1000L)) }.minByOrNull { it.ts }
+    fun lastOf(l: List<FMatch>, c: FClub): FMatch? = l.filter { plays(it, c) && it.done }.maxByOrNull { it.ts }
+
+    private val OTHER_SPORTS = listOf("F1", "NBA", "MOTO", "UFC", "RUGBY", "TENNIS", "GOLF")
+    fun airs(comp: String, channel: String): Boolean {
+        val n = footKey(channel)
+        if (n.split(" ").any { w -> OTHER_SPORTS.any { w.startsWith(it) } }) return false
+        return when (comp) {
+            "PL" -> n.contains("CANAL") && listOf("PREMIER", "SPORT", "FOOT").any { n.contains(it) }
+            "PD" -> n.contains("DAZN") || (n.contains("DISNEY") && (n.contains("PLUS") || channel.contains("+")))
+            "CL" -> n.contains("CANAL") && n.contains("FOOT")
+            else -> false
+        }
+    }
+
+    private class Refused(msg: String) : Exception(msg)
+    private fun get(u: String, token: String): String {
         val c = URL(u).openConnection() as HttpURLConnection
-        c.connectTimeout = 15000; c.readTimeout = 25000; c.requestMethod = "GET"
-        c.setRequestProperty("User-Agent", "IPTVPlayer/1.0")
-        c.inputStream.bufferedReader().use { return it.readText() }
+        c.connectTimeout = 15000; c.readTimeout = 25000
+        c.setRequestProperty("X-Auth-Token", token)
+        val code = c.responseCode
+        if (code in 200..299) return c.inputStream.bufferedReader().use { it.readText() }
+        val body = c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        throw Refused(when {
+            code == 429 -> "Trop de demandes : réessaie dans une minute."
+            code == 401 || code == 403 || (code == 400 && body.contains("token", true)) -> "Clé refusée."
+            else -> "Planning indisponible pour le moment."
+        })
     }
-
-    private fun parseTs(e: org.json.JSONObject): Long {
-        val tsStr = e.optString("strTimestamp", "")
-        if (tsStr.isNotBlank()) {
-            for (fmt in listOf("yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss")) {
-                try {
-                    val sdf = java.text.SimpleDateFormat(fmt, java.util.Locale.US)
-                    if (!fmt.endsWith("XXX")) sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
-                    return sdf.parse(tsStr)?.time ?: continue
-                } catch (_: Exception) {}
-            }
-        }
-        val d = e.optString("dateEvent", "")
-        val t = e.optString("strTime", "").ifBlank { "00:00:00" }.take(8)
-        return try {
-            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
-            sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
-            sdf.parse("$d $t")?.time ?: 0L
-        } catch (_: Exception) { 0L }
-    }
-
-    private fun keep(m: FMatch): Boolean {
-        val h = footKey(m.home); val a = footKey(m.away)
-        return CLUBS.any { h.contains(it) || a.contains(it) }
-    }
-    // Renvoie les matchs des clubs suivis. Le filtre est appliqué à CHAQUE lecture
-    // (le cache stocke toutes les rencontres des ligues, non filtrées).
-    fun fixtures(ctx: Context, refresh: Boolean = false): List<FMatch> = rawFixtures(ctx, refresh).filter { keep(it) }
-
-    private fun rawFixtures(ctx: Context, refresh: Boolean): List<FMatch> {
-        val f = File(ctx.cacheDir, "foot_v2.json")
-        if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < MAX_AGE_MS) {
-            try { return parseCache(f.readText()) } catch (_: Exception) {}
-        }
-        val out = ArrayList<FMatch>()
-        LEAGUES.forEach { (name, id) ->
-            try {
-                val arr = org.json.JSONObject(get("https://www.thesportsdb.com/api/v1/json/$KEY/eventsnextleague.php?id=$id"))
-                    .optJSONArray("events") ?: return@forEach
-                for (i in 0 until arr.length()) {
-                    val e = arr.getJSONObject(i)
-                    out.add(FMatch(name, e.optString("strHomeTeam"), e.optString("strAwayTeam"), parseTs(e)))
-                }
-            } catch (_: Exception) {}
-        }
-        out.sortBy { it.ts }
-        try {
-            val jo = org.json.JSONArray()
-            out.forEach { m -> jo.put(org.json.JSONObject().put("l", m.league).put("h", m.home).put("a", m.away).put("t", m.ts)) }
-            f.writeText(jo.toString())
-        } catch (_: Exception) {}
-        return out
-    }
-    private fun parseCache(s: String): List<FMatch> {
-        val arr = org.json.JSONArray(s); val out = ArrayList<FMatch>()
-        for (i in 0 until arr.length()) {
+    private fun parse(comp: String, raw: String): List<FMatch> {
+        val arr = JSONObject(raw).getJSONArray("matches")
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            out.add(FMatch(o.optString("l"), o.optString("h"), o.optString("a"), o.optLong("t")))
+            val ft = o.optJSONObject("score")?.optJSONObject("fullTime")
+            FMatch(comp, o.optJSONObject("homeTeam")?.optString("name").orEmpty(), o.optJSONObject("awayTeam")?.optString("name").orEmpty(),
+                try { sdf.parse(o.optString("utcDate"))?.time ?: 0L } catch (_: Exception) { 0L }, o.optString("status"), ft?.optInt("home", -1) ?: -1, ft?.optInt("away", -1) ?: -1)
         }
-        return out
+    }
+    // Une requête par compétition au plus toutes les 6 h ; en cas d'échec, le dernier planning connu reste affiché
+    fun load(ctx: Context): FResult {
+        val token = token(ctx)
+        if (token.isBlank()) return FResult(emptyList(), null)
+        val out = ArrayList<FMatch>(); var error: String? = null
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val now = System.currentTimeMillis()
+        val range = "dateFrom=${day.format(java.util.Date(now - 8 * DAY))}&dateTo=${day.format(java.util.Date(now + 15 * DAY))}"
+        for ((code, _) in COMPS) {
+            val f = File(ctx.cacheDir, "fd_$code.json")
+            try {
+                val fresh = DiskCache.read(f, Load.FRESH, MAX_AGE_MS)
+                if (fresh != null) { out.addAll(parse(code, fresh)); continue }
+                if (error == null) {
+                    val raw = get("https://api.football-data.org/v4/competitions/$code/matches?$range", token)
+                    out.addAll(parse(code, raw)); DiskCache.write(f, raw); continue
+                }
+            } catch (e: Refused) { error = e.message } catch (_: Exception) { error = "Planning indisponible pour le moment." }
+            try { if (f.exists()) out.addAll(parse(code, f.readText())) } catch (_: Exception) {}
+        }
+        return FResult(out, error)
     }
 }
 
@@ -102,14 +104,6 @@ fun footKey(s: String): String =
     s.uppercase().replace('É', 'E').replace('È', 'E').replace('Ê', 'E').replace('À', 'A')
         .replace('Â', 'A').replace('Ç', 'C').replace('Î', 'I').replace('Ô', 'O').replace('Û', 'U')
         .map { if (it.isLetterOrDigit() || it == ' ') it else ' ' }.joinToString("")
-
-// Jetons distinctifs d'un nom d'équipe (mots de 4+ lettres, hors mots génériques)
-fun teamTokens(name: String): List<String> {
-    val junk = setOf("REAL", "ATLETICO", "CLUB", "FOOTBALL", "DEPORTIVO", "UNITED", "CITY", "SPORT", "CALCIO")
-    return footKey(name).split(" ").filter { it.length >= 4 && it !in junk }.ifEmpty {
-        footKey(name).split(" ").filter { it.length >= 3 }
-    }
-}
 
 /* ---------------- Statut des séries (TVmaze, gratuit, sans clé) ---------------- */
 object Tv {

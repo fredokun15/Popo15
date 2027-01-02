@@ -78,6 +78,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     val initTastes = remember { loadTastes(ctx) }
     var likedKeys by remember { mutableStateOf(initTastes.first) }
     var dislikedKeys by remember { mutableStateOf(initTastes.second) }
+    var skippedKeys by remember { mutableStateOf(Taste.loadSkipped(ctx)) }
     var discover by remember { mutableStateOf(false) }
     var trendMovies by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
     var trendTv by remember { mutableStateOf<List<TrendItem>>(emptyList()) }
@@ -325,6 +326,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     }
     // Accueil : les séries se chargent en fond après les films. Le Live attend qu'on l'ouvre.
     LaunchedEffect(section, doneSecs["vod"]) { if (section == "home" && doneSecs["vod"] == true) ensureSection("series") }
+    LaunchedEffect(discover, reloadKey) { if (discover) listOf("vod", "series").forEach { ensureSection(it) } }
     // Guide TV : une fois toutes les chaînes reçues
     LaunchedEffect(section, doneSecs["live"]) {
         if (section == "live" && doneSecs["live"] == true) {
@@ -398,19 +400,22 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         return
     }
     if (discover) {
-        // Calculée une seule fois, dès que le catalogue est présent : pas de re-mélange pendant le chargement
-        val candidates = remember(items.isNotEmpty()) {
-            if (items.isEmpty()) emptyList()
-            else items.filter { (it.url != null || it.seriesId != null) && it.group.isNotEmpty() && tasteKey(it) !in likedKeys && tasteKey(it) !in dislikedKeys }
-                .groupBy { it.nk }.map { it.value[0] }.shuffled()
-        }
+        val films = memCache["vod"]; val shows = memCache["series"]
+        val catalog = remember(films, shows) { (films ?: emptyList()) + (shows ?: emptyList()) }
         DiscoverScreen(
-            candidates,
+            catalog, favCh, likedKeys, dislikedKeys, skippedKeys,
             onVerdict = { ch, v ->
                 val k = tasteKey(ch)
-                if (v > 0) { likedKeys = likedKeys + k; dislikedKeys = dislikedKeys - k }
-                else { dislikedKeys = dislikedKeys + k; likedKeys = likedKeys - k }
-                saveTastes(ctx, likedKeys, dislikedKeys)
+                if (v == 0) { skippedKeys = skippedKeys + k; Taste.saveSkipped(ctx, skippedKeys) }
+                else {
+                    if (v > 0) { likedKeys = likedKeys + k; dislikedKeys = dislikedKeys - k }
+                    else { dislikedKeys = dislikedKeys + k; likedKeys = likedKeys - k }
+                    saveTastes(ctx, likedKeys, dislikedKeys)
+                }
+            },
+            onReset = {
+                likedKeys = emptySet(); dislikedKeys = emptySet(); skippedKeys = emptySet()
+                saveTastes(ctx, likedKeys, dislikedKeys); Taste.saveSkipped(ctx, skippedKeys)
             },
             onOpen = { c -> discover = false; onItem(c, null, listOf(c)) },
             onBack = { discover = false }
@@ -424,7 +429,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     // Accueil : calculé hors de l'affichage, l'écran reste fluide pendant le chargement
     val isHome = section == "home"
     val vodL = memCache["vod"]; val seriesL = memCache["series"]
-    val home by produceState(HomeData(), isHome, vodL, seriesL, trendMovies, trendTv, favCh, likedKeys, dislikedKeys, recentsVer, sources) {
+    val home by produceState(HomeData(), isHome, vodL, seriesL, trendMovies, trendTv, recentsVer, sources) {
         if (isHome) value = withContext(Dispatchers.Default) {
             val films = vodL ?: emptyList(); val series = seriesL ?: emptyList()
             val resume = (loadRecents(ctx, "vod") + loadRecents(ctx, "series") + loadRecents(ctx, "home")).distinctBy { it.url }.sortedByDescending { it.at }
@@ -436,10 +441,12 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             val mixed = (0 until maxOf(trendMovies.size, trendTv.size)).flatMap { listOfNotNull(trendMovies.getOrNull(it), trendTv.getOrNull(it)) }
             HomeData(
                 mixed.map { t -> t to (if (t.tv) sIdx else fIdx)[normKey(t.title)] }.sortedBy { if (it.second == null) 1 else 0 },
-                recommend(films + series, urls, favCh, likedKeys, dislikedKeys),
                 resume.map { Resume(full[it.url] ?: it, percentOf(ctx, it)) }.filter { it.percent < 100 }.take(12)
             )
         }
+    }
+    val homeReco by produceState(emptyList<List<Ch>>(), isHome, vodL, seriesL, favCh, likedKeys, dislikedKeys, skippedKeys, recentsVer) {
+        if (isHome) value = withContext(Dispatchers.IO) { Taste.rail(ctx, (vodL ?: emptyList()) + (seriesL ?: emptyList()), favCh, likedKeys, dislikedKeys, skippedKeys) }
     }
     fun heroOf(r: Resume) = Hero(r.ch.name.substringBefore(" · "), listOfNotNull("Continuer à regarder", r.ch.name.substringAfter(" · ", "").ifEmpty { null }).joinToString("  ·  "),
         r.ch.logo, kindOf(r.ch) == "series", play = { openPlayer(r.ch) }, playLabel = "Reprendre", info = if (r.ch.streamId != null && kindOf(r.ch) == "vod") ({ onItem(r.ch) }) else null)
@@ -450,7 +457,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         play = if (c.url != null) ({ openPlayer(c, null, g) }) else null, playLabel = if (c.url == null) "Voir les épisodes" else "Regarder", info = { onItem(c, null, g) }) }
     var picked by remember(reloadKey) { mutableStateOf<Hero?>(null) }   // titre survolé à la télécommande
     val hero = if (!isHome) null else picked ?: home.resume.firstOrNull()?.let { heroOf(it) }
-        ?: home.trends.firstOrNull { it.second != null }?.let { heroOf(it.first, it.second) } ?: home.reco.firstOrNull()?.let { heroOf(it) }
+        ?: home.trends.firstOrNull { it.second != null }?.let { heroOf(it.first, it.second) } ?: homeReco.firstOrNull()?.let { heroOf(it) }
         ?: home.trends.firstOrNull()?.let { heroOf(it.first, null) }
     val heroArt = if (hero != null) rememberArt(hero.title, hero.tv, hero.art) else Art()
 
@@ -503,9 +510,9 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         if (isHome) {
             HomeContent(hero, heroArt, fixedHero = wide && !short, short = short, state = homeScroll,
                 message = (secErrors["vod"] ?: secErrors["series"]),
-                trends = home.trends, reco = home.reco, resume = home.resume,
+                trends = home.trends, reco = homeReco, resume = home.resume,
                 onFocusTrend = { t, c -> picked = heroOf(t, c) }, onTrend = { t, c -> if (c != null) onItem(c, null, listOf(c)) else picked = heroOf(t, null) },
-                onFocusReco = { g -> picked = heroOf(g) }, onReco = { g -> onItem(g[0], home.reco.map { it[0] }, g) },
+                onFocusReco = { g -> picked = heroOf(g) }, onReco = { g -> onItem(g[0], homeReco.map { it[0] }, g) },
                 onFocusResume = { r -> picked = heroOf(r) }, onResume = { r -> openPlayer(r.ch) })
             return@Column
         }
@@ -565,8 +572,9 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             if (i >= 0 && j in cur.indices) { cur[i] = cur[j]; cur[j] = cat; catOrder = cur; saveCatOrder(ctx, section, cur) }
         }
         val onFavCh: (Ch) -> Unit = { c -> toggleFav(c) }
-        val recoGroups = remember(items, recents, favCh, section, likedKeys, dislikedKeys) {
-            if (isVodSec) recommend(items, recents.mapNotNull { it.url }.toSet(), favCh, likedKeys, dislikedKeys) else emptyList()
+        val recoGroups by produceState(emptyList<List<Ch>>(), items, recentsVer, favCh, section, likedKeys, dislikedKeys, skippedKeys) {
+            if (!isVodSec || value.any { (it[0].seriesId != null) != (section == "series") }) value = emptyList()
+            if (isVodSec) value = withContext(Dispatchers.IO) { Taste.rail(ctx, items, favCh, likedKeys, dislikedKeys, skippedKeys) }
         }
 
         var showCatPick by remember(section) { mutableStateOf(false) }
@@ -744,7 +752,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     }
 }
 
-private class HomeData(val trends: List<Pair<TrendItem, Ch?>> = emptyList(), val reco: List<List<Ch>> = emptyList(), val resume: List<Resume> = emptyList())
+private class HomeData(val trends: List<Pair<TrendItem, Ch?>> = emptyList(), val resume: List<Resume> = emptyList())
 
 // Avancement de lecture (1 à 99), 0 si inconnu, 100 si terminé
 fun percentOf(ctx: android.content.Context, ch: Ch): Int = ctx.iptvPrefs().getLong("pct_" + favKey(ch), 0L).toInt().coerceIn(0, 100)
@@ -757,25 +765,6 @@ private fun MenuLine(label: String, selected: Boolean, ic: Ic? = null, onClick: 
         Text(label, color = if (selected) Neo.Ink else Neo.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (ic != null) NeoIcon(ic, 15.dp, if (selected) Neo.Ink else Neo.Yellow)
     }
-}
-
-// Recommandations, 100 % sur l'appareil : catégories des titres aimés, favoris et déjà vus
-fun recommend(l: List<Ch>, seen: Set<String>, fav: Set<String>, liked: Set<String>, disliked: Set<String>): List<List<Ch>> {
-    if (l.isEmpty() || (seen.isEmpty() && fav.isEmpty() && liked.isEmpty())) return emptyList()
-    val score = HashMap<String, Int>()
-    fun add(g: String, n: Int) { score[g] = (score[g] ?: 0) + n }
-    l.forEach { c ->
-        if (c.group.isEmpty()) return@forEach
-        val k = tasteKey(c)
-        if (k in liked) add(c.group, 4)
-        if (k in disliked) add(c.group, -2)
-        if (favKey(c) in fav) add(c.group, 3)
-        if (c.url != null && c.url in seen) add(c.group, 1)
-    }
-    val pos = score.filterValues { it > 0 }
-    return l.filter { c ->
-        c.group in pos && favKey(c) !in fav && (c.url == null || c.url !in seen) && tasteKey(c).let { it !in liked && it !in disliked }
-    }.groupBy { it.nk }.values.sortedByDescending { pos[it[0].group] ?: 0 }.take(18).toList()
 }
 
 fun isFranco(name: String): Boolean {

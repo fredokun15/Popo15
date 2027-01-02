@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +58,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -1621,27 +1623,37 @@ fun QualityBadge(n: Int) {
 fun Rail(title: String, groups: List<List<Ch>>, onTitle: (() -> Unit)?, onItem: (List<Ch>) -> Unit) {
     if (groups.isEmpty()) return
     Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 2.dp),
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, color = Color.White, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
-        if (onTitle != null) Text("Tout ›", color = Color(0xFF22E5FF), fontSize = 12.sp, modifier = Modifier.clickable { onTitle() })
+        Box(Modifier.width(3.dp).height(15.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF22E5FF)))
+        Spacer(Modifier.width(8.dp))
+        Text(title.uppercase(), color = Color.White, fontSize = 13.sp, maxLines = 1, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (onTitle != null) Text("TOUT ›", color = Color(0xFF22E5FF), fontSize = 11.sp, letterSpacing = 1.sp, modifier = Modifier.clickable { onTitle() })
     }
     LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
-        items(groups) { g ->
-            val ch = g[0]
-            Column(Modifier.width(104.dp).padding(end = 10.dp).tvFocus(grow = true).clickable { onItem(g) }) {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF141B2B)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Text("▶", color = Color(0xFF22E5FF), fontSize = 18.sp)
-                    if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { QualityBadge(g.size) }
-                    RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
-                }
-                Text(ch.name, color = Color(0xFFE6EDF3), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
-            }
+        items(groups) { g -> PosterCard(g, 104.dp) { onItem(g) } }
+    }
+}
+
+// Affiche cyberpunk : dégradé sombre + badges
+@Composable
+fun PosterCard(g: List<Ch>, width: Dp, onClick: () -> Unit) {
+    val ch = g[0]
+    Column(Modifier.width(width).padding(end = 10.dp).tvFocus(RoundedCornerShape(12.dp), grow = true).clickable { onClick() }) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF141B2B)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (ch.logo.isNotEmpty()) AsyncImage(model = ch.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            else Text("▶", color = Color(0xFF22E5FF), fontSize = 18.sp)
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xE607080F))))
+            if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(5.dp)) { QualityBadge(g.size) }
+            RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(5.dp))
+            Text(
+                ch.name, color = Color.White, fontSize = 11.sp, maxLines = 2,
+                modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 7.dp, vertical = 6.dp)
+            )
         }
     }
 }
@@ -1686,22 +1698,23 @@ fun ChannelGrid(groups: List<List<Ch>>, onClick: (List<Ch>) -> Unit) {
     ) {
         items(groups.take(3000)) { g ->
             val ch = g[0]
-            Column(Modifier.padding(6.dp).tvFocus(grow = true).clickable { onClick(g) }) {
-                Box {
-                    AsyncImage(
-                        model = ch.logo.ifEmpty { null },
-                        contentDescription = ch.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(8.dp)).background(Color(0xFF141B2B))
+            Column(Modifier.padding(6.dp).tvFocus(RoundedCornerShape(12.dp), grow = true).clickable { onClick(g) }) {
+                Box(
+                    Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF141B2B)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (ch.logo.isNotEmpty()) AsyncImage(
+                        model = ch.logo, contentDescription = ch.name, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    ) else Text("▶", color = Color(0xFF22E5FF), fontSize = 18.sp)
+                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xE607080F))))
+                    if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(5.dp)) { QualityBadge(g.size) }
+                    RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(5.dp))
+                    Text(
+                        ch.name, color = Color.White, fontSize = 11.sp, maxLines = 2,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 7.dp, vertical = 6.dp)
                     )
-                    if (g.size > 1) Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { QualityBadge(g.size) }
-                    RatingRing(ch.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
                 }
-                Text(
-                    ch.name, color = Color.White, fontSize = 12.sp, maxLines = 2,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
             }
         }
     }

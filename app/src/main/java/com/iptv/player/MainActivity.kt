@@ -608,11 +608,13 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
 
         val recents = remember(recentsVer, section) { loadRecents(ctx, section) }
         val srcItems = remember(items, srcFilter) { if (srcFilter in sources.indices) items.filter { it.srcIdx == srcFilter } else items }
-        val stalkerTitles = remember(stalkerCatList, srcFilter) {
-            stalkerCatList.filterKeys { srcFilter < 0 || it == srcFilter }.values.flatten().map { it.second }
+        // Les listes de catégories VOD/séries ne nourrissent le menu qu'en Films/Séries (jamais en Live)
+        val isVodSec = section == "vod" || section == "series"
+        val stalkerTitles = remember(stalkerCatList, srcFilter, isVodSec) {
+            if (!isVodSec) emptyList() else stalkerCatList.filterKeys { srcFilter < 0 || it == srcFilter }.values.flatten().map { it.second }
         }
-        val xtreamTitles = remember(xtreamCats, srcFilter) {
-            xtreamCats.filterKeys { srcFilter < 0 || it == srcFilter }.values.flatten().map { it.name }
+        val xtreamTitles = remember(xtreamCats, srcFilter, isVodSec) {
+            if (!isVodSec) emptyList() else xtreamCats.filterKeys { srcFilter < 0 || it == srcFilter }.values.flatten().map { it.name }
         }
         val allCats = remember(srcItems, stalkerTitles, xtreamTitles) { (srcItems.map { it.group } + stalkerTitles + xtreamTitles).distinct().filter { it.isNotEmpty() } }
         val orderedAll = remember(allCats, catOrder, favCats) {
@@ -707,15 +709,16 @@ fun MainScreen(sources: List<Cfg>, onManageSources: () -> Unit) {
                 }
             }
 
-            // ----- Centre -----
-            val filtered = srcItems.filter {
-                it.group !in hiddenCats &&
-                    (selCat.isEmpty() || it.group == selCat) &&
-                    (!showFavOnly || (it.url != null && it.url in favCh)) &&
-                    it.name.contains(search, true)
+            // ----- Centre ----- (mémorisé : évite de refiltrer/regrouper à chaque image)
+            val groups = remember(srcItems, hiddenCats, selCat, showFavOnly, search, favCh) {
+                srcItems.filter {
+                    it.group !in hiddenCats &&
+                        (selCat.isEmpty() || it.group == selCat) &&
+                        (!showFavOnly || (it.url != null && it.url in favCh)) &&
+                        it.name.contains(search, true)
+                }.groupBy { normKey(it.name) }.values.toList()
             }
-            val groups = filtered.groupBy { normKey(it.name) }.values.toList()
-            val reps = groups.map { it[0] }
+            val reps = remember(groups) { groups.map { it[0] } }
             val onGroup: (List<Ch>) -> Unit = { g -> onItem(g[0], reps, g) }
             val railsMode = (section == "vod" || section == "series") && selCat.isEmpty() && search.isEmpty() && !showFavOnly
 

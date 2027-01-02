@@ -32,11 +32,15 @@ data class Ch(
 )
 
 // Clé de regroupement : même contenu malgré les variantes de qualité / source
+private val RE_BRACKETS = Regex("\\[[^\\]]*\\]")
+private val RE_PARENS = Regex("\\([^)]*\\)")
+private val RE_QUALITY = Regex("\\b(4k|uhd|2160p?|fhd|1080p?|hd|720p?|sd|h\\.?265|hevc|h\\.?264|multi|vf|vo|vostfr|fr)\\b")
+private val RE_NONALNUM = Regex("[^a-z0-9]+")
 fun normKey(name: String): String = name.lowercase()
-    .replace(Regex("\\[[^\\]]*\\]"), " ")
-    .replace(Regex("\\([^)]*\\)"), " ")
-    .replace(Regex("\\b(4k|uhd|2160p?|fhd|1080p?|hd|720p?|sd|h\\.?265|hevc|h\\.?264|multi|vf|vo|vostfr|fr)\\b"), " ")
-    .replace(Regex("[^a-z0-9]+"), " ").trim()
+    .replace(RE_BRACKETS, " ")
+    .replace(RE_PARENS, " ")
+    .replace(RE_QUALITY, " ")
+    .replace(RE_NONALNUM, " ").trim()
 
 // Étiquette d'une variante (qualité détectée + nom de la source)
 fun qualityLabel(ch: Ch): String {

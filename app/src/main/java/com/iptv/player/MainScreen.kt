@@ -43,6 +43,7 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     // Chaque section a ses propres données : rien ne peut se mélanger d'un onglet à l'autre
     val curSec = when (section) { "home" -> "vod"; "foot" -> "live"; else -> section }
     val busySecs = remember(reloadKey) { mutableStateMapOf<String, Boolean>() }
+    val updSecs = remember(reloadKey) { mutableStateMapOf<String, Boolean>() }    // recherche de nouveautés en fond
     val doneSecs = remember(reloadKey) { mutableStateMapOf<String, Boolean>() }
     val secErrors = remember(reloadKey) { mutableStateMapOf<String, String>() }
     val secJobs = remember(reloadKey) { HashMap<String, Job>() }
@@ -106,13 +107,14 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
         }
     }
 
-    suspend fun fetchSection(sec: String, force: Boolean): List<String> = coroutineScope {
+    suspend fun fetchSection(sec: String, mode: Load, quiet: Boolean = false): List<String> = coroutineScope {
         val res = arrayOfNulls<List<Ch>>(sources.size)
         val errors = ArrayList<String>()
         val hiddenAtStart = loadHidden(ctx, sec)
         var lastPublish = 0L
         // Affichage progressif, au plus une fois par seconde pour ne pas saccader
         fun publish(final: Boolean) {
+            if (quiet && (!final || errors.isNotEmpty())) return   // mise à jour de fond : un seul remplacement, à la fin
             val now = System.currentTimeMillis()
             if (!final && memCache[sec] != null && now - lastPublish < 1000) return
             val merged = ArrayList<Ch>(); res.forEach { l -> if (l != null) merged.addAll(l) }
@@ -121,7 +123,9 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                 if (merged.isEmpty() && errors.isNotEmpty() && !shown.isNullOrEmpty()) return   // panne : on garde l'affichage
             } else if (merged.isEmpty() || merged.size < (shown?.size ?: 0)) return
             lastPublish = now
-            memCache[sec] = if (sec == "live") merged else { val h = loadHidden(ctx, sec); merged.filter { it.group !in h } }
+            val out = if (sec == "live") merged else { val h = loadHidden(ctx, sec); merged.filter { it.group !in h } }
+            if (quiet && out == shown) return   // rien de neuf : l'écran ne bouge pas
+            memCache[sec] = out
         }
         sources.mapIndexed { idx, src ->
             launch {
@@ -132,22 +136,22 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                 try {
                     if (sec == "live") {
                         res[idx] = withContext(Dispatchers.IO) {
-                            tag(if (src.kind == "stalker") Stalker.loadLive(ctx, src, force).second else Api.loadLive(ctx, src, force).second)
+                            tag(if (src.kind == "stalker") Stalker.loadLive(ctx, src, mode).second else Api.loadLive(ctx, src, mode).second)
                         }
                         publish(false)
                     } else {
                         val acc = ArrayList<Ch>()
                         val loaders: List<() -> List<Ch>>
                         if (src.kind == "stalker") {
-                            val cats = withContext(Dispatchers.IO) { Stalker.categories(ctx, src, sec, force) }
+                            val cats = withContext(Dispatchers.IO) { Stalker.categories(ctx, src, sec, mode) }
                             stCats[sec] = (stCats[sec] ?: emptyMap()) + (idx to cats)
                             loaders = cats.filter { it.second !in hiddenAtStart }.map { (id, t) ->
-                                { if (sec == "vod") Stalker.loadVodCategory(ctx, src, id, t, force) else Stalker.loadSeriesCategory(ctx, src, id, t, force) }
+                                { if (sec == "vod") Stalker.loadVodCategory(ctx, src, id, t, mode) else Stalker.loadSeriesCategory(ctx, src, id, t, mode) }
                             }
                         } else {
-                            val cats = withContext(Dispatchers.IO) { Api.categoryList(ctx, src, sec, force) }
+                            val cats = withContext(Dispatchers.IO) { Api.categoryList(ctx, src, sec, mode) }
                             xtCats[sec] = (xtCats[sec] ?: emptyMap()) + (idx to cats)
-                            loaders = cats.filter { it.name !in hiddenAtStart }.map { c -> { Api.streamsFor(ctx, src, sec, c, force) } }
+                            loaders = cats.filter { it.name !in hiddenAtStart }.map { c -> { Api.streamsFor(ctx, src, sec, c, mode) } }
                         }
                         for (batch in loaders.chunked(if (src.kind == "stalker") 4 else 6)) {
                             batch.map { l -> async(Dispatchers.IO) { try { tag(l()) } catch (_: Exception) { emptyList() } } }
@@ -175,9 +179,9 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
             scope.launch {
                 val add = withContext(Dispatchers.IO) {
                     try {
-                        (if (xt != null) Api.streamsFor(ctx, src, sec, xt, false)
-                         else if (sec == "vod") Stalker.loadVodCategory(ctx, src, st!!.first, title)
-                         else Stalker.loadSeriesCategory(ctx, src, st!!.first, title))
+                        (if (xt != null) Api.streamsFor(ctx, src, sec, xt, Load.DISK)
+                         else if (sec == "vod") Stalker.loadVodCategory(ctx, src, st!!.first, title, Load.DISK)
+                         else Stalker.loadSeriesCategory(ctx, src, st!!.first, title, Load.DISK))
                             .map { c -> c.copy(srcIdx = idx, sourceName = sname).also { it.nk } }
                     } catch (_: Exception) { emptyList() }
                 }
@@ -189,24 +193,32 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
     // Charge une section si besoin. Changer d'onglet n'interrompt plus le chargement : il se termine en fond.
     fun ensureSection(sec: String, force: Boolean = false) {
         if (!force && (doneSecs[sec] == true || busySecs[sec] == true)) return
-        secJobs[sec]?.cancel()
+        secJobs[sec]?.cancel(); updSecs[sec] = false
         busySecs[sec] = true
         secErrors.remove(sec)
         val hiddenBefore = loadHidden(ctx, sec)
         lateinit var job: Job
         job = scope.launch(start = CoroutineStart.LAZY) {
-            val errs = fetchSection(sec, force)
+            val staleBefore = DiskCache.stale.get()
+            val errs = fetchSection(sec, if (force) Load.FORCE else Load.DISK)
             if (secJobs[sec] !== job) return@launch
             if (memCache[sec].isNullOrEmpty() && errs.isNotEmpty()) secErrors[sec] = errs.joinToString(" · ")
             doneSecs[sec] = true; busySecs[sec] = false
             if (sec != "live") (hiddenBefore - loadHidden(ctx, sec)).forEach { loadOneCat(sec, it) }
+            // Le catalogue enregistré est affiché ; s'il a plus de 48 h, les nouveautés arrivent en arrière-plan
+            if (!force && DiskCache.stale.get() != staleBefore) {
+                val hiddenThen = loadHidden(ctx, sec)
+                updSecs[sec] = true
+                try { fetchSection(sec, Load.FRESH, quiet = true) } finally { if (secJobs[sec] === job) updSecs[sec] = false }
+                if (sec != "live") (hiddenThen - loadHidden(ctx, sec)).forEach { loadOneCat(sec, it) }
+            }
         }
         secJobs[sec] = job
         job.start()
     }
     // Après un réglage groupé (tout afficher, francophones…) : relit le disque avec les nouveaux choix
     fun reloadVisible(sec: String) {
-        secJobs[sec]?.cancel(); busySecs[sec] = false; doneSecs[sec] = false
+        secJobs[sec]?.cancel(); busySecs[sec] = false; updSecs[sec] = false; doneSecs[sec] = false
         ensureSection(sec)
     }
     fun openSection(force: Boolean = false) {
@@ -453,6 +465,8 @@ fun MainScreen(sources: List<Cfg>, reloadKey: Int, onManageSources: () -> Unit) 
                 Text("Mise à jour du catalogue…", color = Color(0xFF22E5FF), fontSize = 11.sp)
             }
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Color(0xFF22E5FF), trackColor = Color(0x2222E5FF))
+        } else if (updSecs[curSec] == true) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Color(0x9922E5FF), trackColor = Color(0x1122E5FF))
         }
 
         if (loading) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }

@@ -56,4 +56,17 @@ class KeysTest {
         val l = sortFollows(listOf(f("fini", "", "", 9), f("bientot", "", "2027-01-05", 1), f("avoir", "E2", "", 1), f("passe", "", "2020-01-01", 10)), "2027-01-02")
         assertEquals(listOf("avoir", "bientot", "passe", "fini"), l.map { it.name })
     }
+    @Test fun nombreDePages() {
+        assertEquals(1, pageCount(0, 0)); assertEquals(1, pageCount(14, 14)); assertEquals(2, pageCount(15, 14))
+        assertEquals(143, pageCount(2000, 14)); assertEquals(500, pageCount(99999, 14))
+    }
+    @Test fun lectureDuCache() {
+        val f = java.io.File.createTempFile("cache", ".json"); DiskCache.write(f, "[1]")
+        f.setLastModified(System.currentTimeMillis() - 10_000)
+        val n = DiskCache.stale.get()
+        assertEquals("[1]", DiskCache.read(f, Load.FRESH, 60_000)); assertEquals(n, DiskCache.stale.get())
+        assertNull(DiskCache.read(f, Load.FRESH, 1_000)); assertNull(DiskCache.read(f, Load.FORCE, 60_000))
+        assertEquals("[1]", DiskCache.read(f, Load.DISK, 1_000)); assertEquals(n + 1, DiskCache.stale.get())
+        f.delete()
+    }
 }

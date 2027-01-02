@@ -47,7 +47,7 @@ object Api {
         "xt_" + (cfg.host + "|" + cfg.user + "|" + tag).hashCode() + ".json"
     // Récupère une réponse de l'API, depuis le cache disque si récent (sauf refresh)
     private fun api(ctx: Context, cfg: Cfg, action: String, extra: String = "", refresh: Boolean, maxAge: Long = MAX_AGE_MS): String {
-        val f = File(ctx.cacheDir, cacheName(cfg, action + extra))
+        val f = File(ctx.catalogDir(), cacheName(cfg, action + extra))
         if (!refresh && f.exists() && System.currentTimeMillis() - f.lastModified() < maxAge) {
             try { return f.readText() } catch (_: Exception) {}
         }

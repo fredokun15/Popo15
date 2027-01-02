@@ -112,6 +112,9 @@ fun loadFavCh(c: Context): Set<String> {
     val s = c.iptvPrefs().getString("favch", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }.toSet()
 }
+// Dossier de cache durable (filesDir, non vidé par Android sous pression de stockage)
+fun Context.catalogDir(): File = File(filesDir, "catalog").apply { if (!exists()) mkdirs() }
+
 // Goûts pour la découverte : films aimés / pas pour moi (clé stable par contenu)
 fun tasteKey(ch: Ch): String = ch.streamId?.takeIf { it.isNotBlank() } ?: normKey(ch.name)
 fun loadTastes(c: Context): Pair<Set<String>, Set<String>> {

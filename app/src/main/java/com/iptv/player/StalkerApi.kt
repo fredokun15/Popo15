@@ -76,7 +76,7 @@ object Stalker {
     // Requête de catalogue avec cache disque (pas d'appel réseau si le cache est frais)
     private const val CAT_TTL = 7 * 24 * 60 * 60 * 1000L // 7 jours (rafraîchir via ↻)
     private fun cachedReq(ctx: Context, cfg: Cfg, query: String, ttl: Long = CAT_TTL): String {
-        val f = File(ctx.cacheDir, "stk_" + (cfg.host + "|" + cfg.mac + "|" + query).hashCode() + ".json")
+        val f = File(ctx.catalogDir(), "stk_" + (cfg.host + "|" + cfg.mac + "|" + query).hashCode() + ".json")
         if (f.exists() && System.currentTimeMillis() - f.lastModified() < ttl) {
             try { return f.readText() } catch (_: Exception) {}
         }
@@ -113,7 +113,7 @@ object Stalker {
         return emptyList<Cat>() to list
     }
     fun clearCache(ctx: Context) {
-        try { ctx.cacheDir.listFiles()?.forEach { if (it.name.startsWith("stk_")) it.delete() } } catch (_: Exception) {}
+        try { ctx.catalogDir().listFiles()?.forEach { if (it.name.startsWith("stk_")) it.delete() } } catch (_: Exception) {}
     }
     fun createLink(cfg: Cfg, cmd: String, type: String = "itv"): String {
         if (cmd.isBlank()) return ""

@@ -45,7 +45,7 @@ object EpgStore {
         if (!force && loaded.containsKey(src)) return
         synchronized(busy) { if (src in busy) return; busy.add(src) }
         try {
-            val f = File(ctx.cacheDir, "epg_" + (cfg.host + "|" + cfg.user).hashCode() + ".xml")
+            val f = File(ctx.catalogDir(), "epg_" + (cfg.host + "|" + cfg.user).hashCode() + ".xml")
             val stale = force || !f.exists() || System.currentTimeMillis() - f.lastModified() > 24L * 3600 * 1000
             if (stale) {
                 try {

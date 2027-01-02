@@ -69,6 +69,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
@@ -147,28 +148,28 @@ fun saveSources(c: Context, list: List<Cfg>) {
             .put("ext", it.ext).put("name", it.name)
             .put("kind", it.kind).put("mac", it.mac))
     }
-    c.getSharedPreferences("iptv", 0).edit().putString("sources", arr.toString()).apply()
+    c.iptvPrefs().edit().putString("sources", arr.toString()).apply()
 }
 fun saveHidden(c: Context, section: String, hidden: Set<String>) {
-    c.getSharedPreferences("iptv", 0).edit().putString("hidden_$section", hidden.joinToString("\n")).apply()
+    c.iptvPrefs().edit().putString("hidden_$section", hidden.joinToString("\n")).apply()
 }
 fun loadHidden(c: Context, section: String): Set<String> {
-    val s = c.getSharedPreferences("iptv", 0).getString("hidden_$section", "") ?: ""
+    val s = c.iptvPrefs().getString("hidden_$section", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }.toSet()
 }
 fun saveFavCats(c: Context, section: String, fav: Set<String>) {
-    c.getSharedPreferences("iptv", 0).edit().putString("favcat_$section", fav.joinToString("\n")).apply()
+    c.iptvPrefs().edit().putString("favcat_$section", fav.joinToString("\n")).apply()
 }
 fun loadFavCats(c: Context, section: String): Set<String> {
-    val s = c.getSharedPreferences("iptv", 0).getString("favcat_$section", "") ?: ""
+    val s = c.iptvPrefs().getString("favcat_$section", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }.toSet()
 }
 // Ordre personnalisé des catégories (par section)
 fun saveCatOrder(c: Context, section: String, order: List<String>) {
-    c.getSharedPreferences("iptv", 0).edit().putString("catorder_$section", order.joinToString("\n")).apply()
+    c.iptvPrefs().edit().putString("catorder_$section", order.joinToString("\n")).apply()
 }
 fun loadCatOrder(c: Context, section: String): List<String> {
-    val s = c.getSharedPreferences("iptv", 0).getString("catorder_$section", "") ?: ""
+    val s = c.iptvPrefs().getString("catorder_$section", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }
 }
 // Nom de catégorie lisible : retire les décorations en début/fin (symboles, tirets)
@@ -178,25 +179,25 @@ fun catLabel(s: String): String {
 }
 // Favoris de chaînes/films (par URL, toutes sections)
 fun saveFavCh(c: Context, fav: Set<String>) {
-    c.getSharedPreferences("iptv", 0).edit().putString("favch", fav.joinToString("\n")).apply()
+    c.iptvPrefs().edit().putString("favch", fav.joinToString("\n")).apply()
 }
 fun loadFavCh(c: Context): Set<String> {
-    val s = c.getSharedPreferences("iptv", 0).getString("favch", "") ?: ""
+    val s = c.iptvPrefs().getString("favch", "") ?: ""
     return s.split("\n").filter { it.isNotBlank() }.toSet()
 }
 // Lus récemment, par section : liste de "url\tnom", plus récent en tête
 fun pushRecent(c: Context, section: String, url: String, name: String) {
     val cur = loadRecents(c, section).filter { it.first != url }
     val list = (listOf(url to name) + cur).take(12)
-    c.getSharedPreferences("iptv", 0).edit()
+    c.iptvPrefs().edit()
         .putString("recents_$section", list.joinToString("\n") { it.first + "\t" + it.second }).apply()
 }
 fun loadRecents(c: Context, section: String): List<Pair<String, String>> {
-    val s = c.getSharedPreferences("iptv", 0).getString("recents_$section", "") ?: ""
+    val s = c.iptvPrefs().getString("recents_$section", "") ?: ""
     return s.split("\n").filter { it.contains("\t") }.map { val p = it.split("\t", limit = 2); p[0] to p[1] }
 }
 fun loadSources(c: Context): List<Cfg> {
-    val p = c.getSharedPreferences("iptv", 0)
+    val p = c.iptvPrefs()
     val s = p.getString("sources", null)
     if (s == null) {
         // Migration depuis l'ancienne source unique
@@ -221,8 +222,30 @@ object Api {
     private fun httpGet(u: String): String {
         val c = URL(u).openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 25000; c.requestMethod = "GET"
-        c.setRequestProperty("User-Agent", "IPTVPlayer/1.0")
-        c.inputStream.bufferedReader().use { return it.readText() }
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", IPTV_UA)
+        c.setRequestProperty("Accept", "application/json,text/plain,*/*")
+        try {
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code == 401 || code == 403) throw ApiException("Identifiant refusé. Vérifie l'adresse, l'utilisateur et le mot de passe.")
+            if (code == 404) throw ApiException("Serveur introuvable. Vérifie l'adresse de la playlist.")
+            if (code !in 200..299) throw ApiException("Le serveur a répondu $code.")
+            if (body.isBlank()) throw ApiException("Le serveur a répondu vide.")
+            if (body.trimStart().startsWith("<")) throw ApiException("Le serveur n'a pas renvoyé le catalogue.")
+            return body
+        } catch (e: ApiException) {
+            throw e
+        } catch (_: java.net.SocketTimeoutException) {
+            throw ApiException("Le serveur ne répond pas. Réessaie dans un moment.")
+        } catch (_: java.net.UnknownHostException) {
+            throw ApiException("Adresse du serveur introuvable. Vérifie l'URL ou le Wi-Fi.")
+        } catch (e: Exception) {
+            throw ApiException(e.message ?: "Connexion impossible.")
+        } finally {
+            c.disconnect()
+        }
     }
     private fun cacheName(cfg: Cfg, tag: String) =
         "xt_" + (cfg.host + "|" + cfg.user + "|" + tag).hashCode() + ".json"
@@ -1705,7 +1728,7 @@ fun PosterCard(g: List<Ch>, width: Dp, onClick: () -> Unit) {
 @Composable
 fun LivePreview(ch: Ch, epgReady: Int, urlFor: (Ch) -> String? = { it.url }, onFullscreen: () -> Unit) {
     val ctx = LocalContextSafe()
-    val player = remember { ExoPlayer.Builder(ctx).build().apply { playWhenReady = true } }
+    val player = remember { buildPlayer(ctx).apply { playWhenReady = true } }
     LaunchedEffect(ch.url) {
         val u = try { withContext(Dispatchers.IO) { urlFor(ch) } } catch (_: Exception) { ch.url }
         if (!u.isNullOrBlank()) { player.setMediaItem(MediaItem.fromUri(u)); player.prepare(); player.play() }
@@ -1949,7 +1972,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(0L) }
     val focusReq = remember { FocusRequester() }
-    val prefs = remember { ctx.getSharedPreferences("iptv", 0) }
+    val prefs = remember { ctx.iptvPrefs() }
     fun posKeyFor(u: String?): String? = if (resumable && u != null) "pos_" + u.hashCode() else null
     var curCh by remember { mutableStateOf(ch) }
     var epg by remember { mutableStateOf<Pair<String?, String?>?>(null) }
@@ -1957,12 +1980,22 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     val scope = rememberCoroutineScope()
-    val player = remember { ExoPlayer.Builder(ctx).build().apply { playWhenReady = true } }
+    val player = remember { buildPlayer(ctx).apply { playWhenReady = true } }
+    var playError by remember { mutableStateOf<String?>(null) }
+    var lastErr by remember { mutableStateOf("Lecture impossible.") }
+    var failTick by remember { mutableIntStateOf(0) }
+    var recovery by remember { mutableIntStateOf(0) }
+    var showInfo by remember { mutableStateOf(false) }
 
     fun loadMedia(target: Ch) {
         scope.launch {
-            val u = try { withContext(Dispatchers.IO) { urlFor(target) } } catch (_: Exception) { target.url }
-            if (!u.isNullOrBlank()) {
+            val u = try { withContext(Dispatchers.IO) { urlFor(target) } } catch (e: Exception) {
+                playError = (e as? ApiException)?.message ?: "Lien de lecture impossible."; null
+            }
+            if (u.isNullOrBlank()) {
+                if (playError == null) playError = "Pas d'adresse de lecture pour cette chaîne."
+            } else {
+                playError = null
                 player.setMediaItem(MediaItem.fromUri(u)); player.prepare()
                 val s = posKeyFor(target.url)?.let { k -> prefs.getLong(k, 0L) } ?: 0L
                 if (s > 5000) player.seekTo(s)
@@ -1982,6 +2015,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
         savePosOf(curCh.url)
         curCh = target
         nameFlash = true
+        recovery = 0
         loadMedia(target)
     }
     fun zap(delta: Int) {
@@ -2039,13 +2073,42 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) { playError = null; recovery = 0 }
                 if (state == Player.STATE_ENDED) zap(1)
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                lastErr = friendlyPlayError(error)
+                playError = lastErr
+                failTick++
             }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksVer++ }
             override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
         }
         player.addListener(l)
         onDispose { player.removeListener(l) }
+    }
+
+    // Sur erreur : 1 nouvelle tentative, puis bascule vers la qualité suivante si dispo
+    LaunchedEffect(failTick) {
+        if (failTick == 0) return@LaunchedEffect
+        val ticket = failTick
+        kotlinx.coroutines.delay(500)
+        if (ticket != failTick) return@LaunchedEffect
+        if (player.playbackState == Player.STATE_READY) { playError = null; return@LaunchedEffect }
+        if (recovery < 1) {
+            recovery++
+            playError = "Nouvelle tentative…"
+            loadMedia(curCh)
+            return@LaunchedEffect
+        }
+        val qs = qualities ?: emptyList()
+        val idx = qs.indexOfFirst { it.url == curCh.url }
+        val nxt = if (idx >= 0) qs.getOrNull(idx + 1) else null
+        if (nxt != null && recovery < qs.size + 1) {
+            recovery++
+            playError = "Cette qualité a échoué. Passage à la suivante…"
+            playCh(nxt)
+        } else playError = lastErr
     }
 
     var resize by remember { mutableIntStateOf(0) } // 0=Ajusté 1=Zoom 2=Étiré
@@ -2174,8 +2237,19 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
             update = { it.resizeMode = resizeModes[resize] },
             modifier = Modifier.fillMaxSize()
         )
+        // Message d'erreur + bouton Réessayer (au centre)
+        if (playError != null) {
+            Column(
+                Modifier.align(Alignment.Center).background(Color(0xCC07090D), RoundedCornerShape(16.dp)).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(playError!!, color = Color.White, fontSize = 15.sp)
+                Spacer(Modifier.height(12.dp))
+                PillButton("Réessayer", filled = true) { recovery = 0; playError = null; loadMedia(curCh) }
+            }
+        }
         // Contrôle central lecture/pause + saut (overlay perso)
-        if (uiVisible && !showChanList) {
+        if (uiVisible && !showChanList && playError == null) {
             Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
                 CircleBtn("⏪", 54) { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0L)) }
                 Spacer(Modifier.width(28.dp))
@@ -2322,6 +2396,27 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                     }
                 if (menu == "audio")
                     PlayerSubMenu(auds.map { it.first }, -1) { i -> val t = auds[i]; selectTrack(C.TRACK_TYPE_AUDIO, t.second, t.third); menu = "" }
+                if (menu == "info") {
+                    val t = tracksVer; val p = posMs // rafraîchit le panneau pendant la lecture
+                    val vf = remember(t, p) { player.videoFormat }
+                    val af = remember(t, p) { player.audioFormat }
+                    val vs = player.videoSize
+                    Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        fun row(k: String, v: String?) { if (!v.isNullOrBlank()) Text("$k : $v", color = Color(0xFFD7E0EC), fontSize = 13.sp, modifier = Modifier.padding(vertical = 2.dp)) }
+                        Text("Infos du flux", color = Color(0xFF22E5FF), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 4.dp))
+                        val w = if (vs.width > 0) vs.width else vf?.width ?: 0
+                        val h = if (vs.height > 0) vs.height else vf?.height ?: 0
+                        row("Résolution", if (w > 0 && h > 0) "$w × $h${resLabel(h)}" else "en cours…")
+                        row("Codec vidéo", codecName(vf?.sampleMimeType, vf?.codecs))
+                        vf?.frameRate?.takeIf { it > 0f }?.let { row("Images/s", "%.0f fps".format(it)) }
+                        val vbr = vf?.bitrate?.takeIf { it > 0 } ?: vf?.averageBitrate?.takeIf { it > 0 }
+                        row("Débit vidéo", vbr?.let { "${it / 1000} kb/s" })
+                        row("Codec audio", codecName(af?.sampleMimeType, af?.codecs))
+                        af?.channelCount?.takeIf { it > 0 }?.let { row("Canaux audio", channelsLabel(it)) }
+                        af?.sampleRate?.takeIf { it > 0 }?.let { row("Échantillonnage", "${it / 1000f} kHz".replace(".0 ", " ")) }
+                        row("Qualité", qualityLabel(curCh))
+                    }
+                }
                 // Barre de progression (VOD) ou statut EN DIRECT (Live)
                 if (resumable && durMs > 0) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2355,6 +2450,7 @@ fun PlayerScreen(ch: Ch, resumable: Boolean, cfg: Cfg, playlist: List<Ch>? = nul
                         }
                     }
                     PlayerTool("⛶", resizeLabels[resize]) { resize = (resize + 1) % resizeModes.size }
+                    PlayerTool("ⓘ", "Infos", menu == "info") { menu = if (menu == "info") "" else "info" }
                     if (qualities != null && qualities.size > 1)
                         PlayerTool("🎚", "Qualité", menu == "quality") { menu = if (menu == "quality") "" else "quality" }
                     if (auds.size > 1)
@@ -2375,6 +2471,27 @@ fun fmtT(ms: Long): String {
     if (ms <= 0) return "0:00"
     val s = ms / 1000; val h = s / 3600; val m = (s % 3600) / 60; val se = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, se) else "%d:%02d".format(m, se)
+}
+
+// Libellés pour le panneau d'infos du flux
+fun resLabel(h: Int): String = when {
+    h >= 2160 -> "  (4K)"; h >= 1080 -> "  (Full HD)"; h >= 720 -> "  (HD)"; h in 1..719 -> "  (SD)"; else -> ""
+}
+fun channelsLabel(n: Int): String = when (n) { 1 -> "Mono"; 2 -> "Stéréo"; 6 -> "5.1"; 8 -> "7.1"; else -> "$n canaux" }
+fun codecName(mime: String?, codecs: String?): String? {
+    val m = (mime ?: return codecs).substringAfter('/').uppercase()
+    val pretty = when {
+        m.contains("HEVC") || m.contains("H265") -> "HEVC (H.265)"
+        m.contains("AVC") || m.contains("H264") -> "H.264 (AVC)"
+        m.contains("MP4A") || m.contains("AAC") -> "AAC"
+        m.contains("AC3") && m.contains("E") -> "E-AC3"
+        m.contains("AC3") -> "AC3"
+        m.contains("VP9") -> "VP9"
+        m.contains("AV1") -> "AV1"
+        m.contains("MPEG") -> "MPEG"
+        else -> m
+    }
+    return pretty
 }
 
 fun isFranco(name: String): Boolean {
